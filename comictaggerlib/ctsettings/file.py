@@ -251,7 +251,8 @@ def rename(parser: settngs.Manager) -> None:
         action=argparse.BooleanOptionalAction,
         help=(
             "Use Kapowarr-compatible filename rules without creating folders. "
-            "Set --dir to the destination directory. Cannot be combined with --only-move.\ndefault: %(default)s"
+            "Files stay in place unless --move is also given, which moves them to --dir. "
+            "Cannot be combined with --only-move.\ndefault: %(default)s"
         ),
     )
     parser.add_setting(

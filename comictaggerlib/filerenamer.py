@@ -159,15 +159,20 @@ class RenamePlan:
     @classmethod
     def build(cls, archive: ComicArchive, metadata: GenericMetadata, settings: RenameSettings) -> RenamePlan:
         config = FileRenamerConfig.from_settings(settings)
-        if config.kapowarr_naming and not settings.File_Rename__dir.strip():
-            raise MissingRenameDirectory("Kapowarr-compatible naming requires a library root")
-        rename_dir = settings.File_Rename__dir if config.move or config.kapowarr_naming else None
+        # Kapowarr-compatible naming only changes the filename. The archive is
+        # moved to the Destination Directory only when moving is turned on.
+        if config.kapowarr_naming and config.move and not settings.File_Rename__dir.strip():
+            raise MissingRenameDirectory("Moving Kapowarr-compatible renames requires a destination directory")
+        rename_dir = settings.File_Rename__dir if config.move else None
         extension = archive.extension() if settings.File_Rename__auto_extension else archive.path.suffix
         renamer = FileRenamer(None)
         renamer.apply_config(config)
         renamer.set_metadata(metadata, archive.path.name)
         return cls(
-            archive, get_rename_dir(archive, rename_dir), renamer.determine_name(extension), config.kapowarr_naming
+            archive,
+            get_rename_dir(archive, rename_dir),
+            renamer.determine_name(extension),
+            config.kapowarr_naming and config.move,
         )
 
     @property
@@ -693,6 +698,6 @@ class FileRenamer:
         if self.move_only:
             new_folder = os.path.join(new_name, os.path.splitext(self.original_name)[0])
             return new_folder + ext
-        if self.move or self.kapowarr_naming:
+        if self.move:
             return new_name.strip() + ext
         return new_basename.strip() + ext

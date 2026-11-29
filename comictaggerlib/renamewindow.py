@@ -97,8 +97,9 @@ class RenameWindow(QtWidgets.QDialog):
                 except MissingRenameDirectory:
                     OptionalMessageDialog.warning(
                         self,
-                        "Kapowarr library root required",
-                        "Set Destination Directory to the Kapowarr library root before previewing compatible renames.",
+                        "Destination Directory required",
+                        "Set Destination Directory before moving Kapowarr-compatible renames, "
+                        "or turn off Move files when renaming.",
                     )
                     return
                 except ValueError as e:
