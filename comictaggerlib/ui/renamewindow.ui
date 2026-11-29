@@ -60,11 +60,32 @@
     </layout>
    </item>
    <item row="1" column="0">
-    <widget class="QPushButton" name="btnSettings">
-     <property name="text">
-      <string>Rename Settings</string>
-     </property>
-    </widget>
+    <layout class="QHBoxLayout" name="quickToggles">
+     <item>
+      <widget class="QPushButton" name="btnSettings">
+       <property name="text">
+        <string>Rename Settings</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QCheckBox" name="cbxMoveFiles">
+       <property name="text">
+        <string>Move to Destination Directory</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QCheckBox" name="cbxKapowarrNaming">
+       <property name="toolTip">
+        <string>Use Kapowarr-compatible filenames instead of the rename template.</string>
+       </property>
+       <property name="text">
+        <string>Kapowarr naming</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
    </item>
    <item row="1" column="1">
     <widget class="QDialogButtonBox" name="buttonBox">
