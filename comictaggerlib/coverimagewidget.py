@@ -80,6 +80,9 @@ class CoverImageWidget(QtWidgets.QWidget):
         self.mode: int = mode
         self.page_loader: PageLoader | None = None
         self.showControls = True
+        # Append the shown page's pixel size to the page label (archive mode only)
+        self.show_dimensions = False
+        self.image_dims: tuple[int, int] | None = None
         self.blur = blur
         self.scene = QtWidgets.QGraphicsScene(parent=self)
 
@@ -172,6 +175,7 @@ class CoverImageWidget(QtWidgets.QWidget):
         self.update_controls()
 
     def update_image(self) -> None:
+        self.image_dims = None
         if self.imageIndex == -1:
             self.load_default()
         elif self.mode in [CoverImageWidget.AltCoverMode, CoverImageWidget.URLMode]:
@@ -199,12 +203,19 @@ class CoverImageWidget(QtWidgets.QWidget):
             self.btnLeft.show()
             self.btnRight.show()
 
+        self.update_label()
+
+    def update_label(self) -> None:
+        parts = []
         if self.imageIndex == -1 or self.imageCount == 1:
-            self.label.setText("")
+            pass
         elif self.mode == CoverImageWidget.AltCoverMode:
-            self.label.setText(f"Cover {self.imageIndex + 1} (of {self.imageCount})")
+            parts.append(f"Cover {self.imageIndex + 1} (of {self.imageCount})")
         else:
-            self.label.setText(f"Page {self.imageIndex + 1} (of {self.imageCount})")
+            parts.append(f"Page {self.imageIndex + 1} (of {self.imageCount})")
+        if self.show_dimensions and self.image_dims is not None:
+            parts.append(f"{self.image_dims[0]} × {self.image_dims[1]} px")
+        self.label.setText("  ·  ".join(parts))
 
     def load_url(self) -> None:
         self.load_default()
@@ -257,6 +268,9 @@ class CoverImageWidget(QtWidgets.QWidget):
         self.current_pixmap = QtGui.QPixmap.fromImage(img)
         self.set_display_pixmap()
         self.page_loader = None
+        self.image_dims = None if img.isNull() else (img.width(), img.height())
+        if self.show_dimensions and self.showControls:
+            self.update_label()
 
     def load_default(self) -> None:
         self.current_pixmap = QtGui.QPixmap(":/graphics/nocover.png")

@@ -372,6 +372,33 @@ def path_to_short_str(original_path: pathlib.Path, renamed_path: pathlib.Path | 
     return path_str
 
 
+def path_size(path: pathlib.Path | str) -> int:
+    """Size in bytes of a file, or the total of the files under a folder."""
+    path = pathlib.Path(path)
+    if path.is_dir():
+        total = 0
+        for root, _dirs, files in os.walk(path):
+            for name in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, name))
+                except OSError:
+                    pass
+        return total
+    return path.stat().st_size
+
+
+def format_file_size(size: int) -> str:
+    """Human-readable size in decimal units, matching what macOS Finder shows."""
+    value = float(size)
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if value < 1000 or unit == "GB":
+            break
+        value /= 1000
+    if unit == "bytes":
+        return f"{size} bytes" if size != 1 else "1 byte"
+    return f"{value:.0f} {unit}" if value >= 100 else f"{value:.1f} {unit}"
+
+
 def get_page_name_list(files: list[str]) -> list[str]:
     extensions = KNOWN_IMAGE_EXTENSIONS | _pillow_image_extensions()
     return os_sorted(
