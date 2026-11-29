@@ -188,6 +188,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
         self.log_window = self.setup_logger()
 
         self.archiveCoverWidget = CoverImageWidget(self.coverImageContainer, CoverImageWidget.ArchiveMode, None)
+        self.archiveCoverWidget.show_dimensions = True
         grid_layout = QtWidgets.QGridLayout(self.coverImageContainer)
         grid_layout.addWidget(self.archiveCoverWidget)
         grid_layout.setContentsMargins(0, 0, 0, 0)
@@ -1029,6 +1030,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
             self.lblArchiveType.setText("")
             self.lblTagList.setText("")
             self.lblPageCount.setText("")
+            self.lblPageCount.setToolTip("")
             return
 
         filename = os.path.basename(ca.path)
@@ -1043,8 +1045,21 @@ class TaggerWindow(QtWidgets.QMainWindow):
 
         self.lblArchiveType.setText(ca.archiver.name() + " archive")
 
-        page_count = f"·  {ca.get_number_of_pages()} pages"
-        self.lblPageCount.setText(page_count)
+        page_count = ca.get_number_of_pages()
+        info = f"·  {page_count} pages"
+        try:
+            size = utils.path_size(ca.path)
+        except OSError:
+            size = None
+        if size is not None:
+            info += f"  ·  {utils.format_file_size(size)}"
+            tip = f"{size:,} bytes"
+            if page_count:
+                tip += f"\nAbout {utils.format_file_size(size // page_count)} per page"
+            self.lblPageCount.setToolTip(tip)
+        else:
+            self.lblPageCount.setToolTip("")
+        self.lblPageCount.setText(info)
 
         tag_list = ", ".join(tags[tag].name() for tag in ca.get_supported_tags() if ca.has_tags(tag))
         self.lblTagList.setText(f"Tags: {tag_list}" if tag_list else "")

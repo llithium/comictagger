@@ -237,3 +237,27 @@ split = [
 @pytest.mark.parametrize("value, result", split)
 def test_split(value, result):
     assert comicapi.utils.split(*value) == result
+
+
+@pytest.mark.parametrize(
+    "size, expected",
+    [
+        (0, "0 bytes"),
+        (1, "1 byte"),
+        (999, "999 bytes"),
+        (1_000, "1.0 KB"),
+        (48_200_000, "48.2 MB"),
+        (123_456_789, "123 MB"),
+        (2_500_000_000, "2.5 GB"),
+    ],
+)
+def test_format_file_size(size, expected):
+    assert comicapi.utils.format_file_size(size) == expected
+
+
+def test_path_size_of_file_and_folder(tmp_path):
+    (tmp_path / "a.jpg").write_bytes(b"x" * 10)
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.jpg").write_bytes(b"x" * 5)
+    assert comicapi.utils.path_size(tmp_path / "a.jpg") == 10
+    assert comicapi.utils.path_size(tmp_path) == 15

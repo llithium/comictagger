@@ -728,3 +728,24 @@ def test_draft_review_read_only_cancel_and_discard(workspace, tmp_comic, qtbot, 
     qtbot.waitUntil(lambda: workspace.comic_archive is not None)
     assert workspace.leTitle.text() == original.title
     assert not workspace.dirty_flag
+
+
+def test_sidebar_shows_file_size_and_cover_dimensions(workspace, tmp_comic, qtbot):
+    from comicapi import utils
+
+    workspace.open_file_event(QtCore.QUrl.fromLocalFile(str(tmp_comic.path)))
+    cover = workspace.archiveCoverWidget
+    qtbot.waitUntil(lambda: cover.comic_archive is not None and cover.page_loader is None)
+
+    size = tmp_comic.path.stat().st_size
+    assert workspace.lblPageCount.text().endswith(f"pages  ·  {utils.format_file_size(size)}")
+    assert f"{size:,} bytes" in workspace.lblPageCount.toolTip()
+
+    assert cover.image_dims is not None
+    width, height = cover.image_dims
+    assert cover.label.text().endswith(f"{width} × {height} px")
+
+    cover.increment_image()
+    assert "px" not in cover.label.text()
+    qtbot.waitUntil(lambda: cover.page_loader is None)
+    assert cover.label.text().startswith("Page 2") and cover.label.text().endswith(" px")
