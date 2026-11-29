@@ -480,3 +480,39 @@ def test_editor_search_online_uses_the_docked_panel(workspace, tmp_comic, qtbot,
     search.btnUse.click()
     assert lookups == [("i1", "s1", "1")]
     assert not workspace.searchDock.isVisible()
+
+
+def test_covers_sit_side_by_side_and_grow_with_the_window(panel, qtbot, monkeypatch):
+    from comicapi.genericmetadata import ImageHash
+    from comictaggerlib.coverimagewidget import CoverImageWidget
+
+    monkeypatch.setattr(CoverImageWidget, "load_url", lambda self: self.load_default())
+    for match in panel.current_item().candidates:
+        match.md._cover_image = ImageHash(URL=f"https://example.invalid/{match.md.issue_id}.jpg", Hash=0, Kind="")
+    panel.candidateStrip.set_current(1)
+    panel.resize(1100, 700)
+    panel.show()
+    qtbot.waitExposed(panel)
+
+    yours, match = panel.yourColumn.geometry(), panel.matchColumn.geometry()
+    assert panel.matchColumn.isVisible()
+    assert panel.matchColumn.caption.text() == "Match 2 · Saga Variant #54 (2018)"
+    assert yours.size() == match.size()
+    assert yours.top() == match.top() and match.left() > yours.right()
+    assert panel.bodyStack.geometry().left() > match.right()
+
+    panel.resize(1800, 1100)
+    qtbot.waitUntil(lambda: panel.yourColumn.width() > yours.width() + 100)
+    assert panel.matchColumn.width() == panel.yourColumn.width()
+    assert panel.bodyStack.width() >= panel.compareRow.side_min
+
+    panel.search_current()  # talker is a Mock; the search panel just shows its error
+    assert not panel.matchColumn.isVisible() and not panel.candidateArea.isVisible()
+    panel._escape()
+    assert panel.matchColumn.isVisible() and panel.candidateArea.isVisible()
+
+    panel.categoryList.setCurrentRow(list(Outcome).index(Outcome.no_match))
+    assert not panel.matchColumn.isVisible() and not panel.diffTable.isVisible()
+    assert panel.candidateArea.maximumHeight() < panel.STRIP_HEIGHT
+    panel.categoryList.setCurrentRow(list(Outcome).index(Outcome.needs_review))
+    qtbot.waitUntil(lambda: panel.candidateArea.height() >= panel.STRIP_HEIGHT)

@@ -423,6 +423,96 @@ class CandidateStrip(QtWidgets.QScrollArea):
             self.currentChanged.emit(index)
 
 
+class CoverColumn(QtWidgets.QWidget):
+    """A large cover with a caption under it."""
+
+    def __init__(self, cover: CoverImageWidget, caption: str) -> None:
+        super().__init__()
+        self.cover = cover
+        self.cover.showControls = False
+        self.cover.setMinimumSize(0, 0)
+        self.cover.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Ignored)
+        self.caption = QtWidgets.QLabel(caption)
+        self.caption.setObjectName("caption")
+        self.caption.setAlignment(QtCore.Qt.AlignmentFlag.AlignHCenter | QtCore.Qt.AlignmentFlag.AlignTop)
+        self.caption.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.caption.setWordWrap(True)
+        # A fixed caption height keeps covers side by side the same size even when one caption wraps.
+        self.caption.setFixedHeight(CompareRow.CAPTION - 6)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addWidget(self.cover, 1)
+        layout.addWidget(self.caption)
+
+
+class CompareRow(QtWidgets.QWidget):
+    """Covers side by side, as large as the height allows, with a side widget taking the rest.
+
+    Box layouts can't size a widget's width from its height, so this lays out its
+    children by hand: each cover gets the width that lets it fill the row's height
+    at a comic's aspect ratio, unless the side widget would get narrower than
+    ``side_min``, in which case the covers shrink.
+    """
+
+    GAP = 18
+    CAPTION = 44  # room for a two-line caption under each cover
+    ASPECT = 1.54  # height / width of a typical comic cover
+    MIN_COVER = 110
+    MAX_COVER = 640
+
+    def __init__(self, columns: list[CoverColumn], side: QtWidgets.QWidget) -> None:
+        super().__init__()
+        self.columns = columns
+        self.side = side
+        self.side_min = 360
+        for widget in (*columns, side):
+            widget.setParent(self)
+
+    def set_side_min(self, width: int) -> None:
+        self.side_min = width
+        self.relayout()
+
+    def shown_columns(self) -> list[CoverColumn]:
+        return [c for c in self.columns if not c.isHidden()]
+
+    def cover_width(self) -> int:
+        columns = self.shown_columns()
+        if not columns:
+            return 0
+        by_height = (self.height() - self.CAPTION) / self.ASPECT
+        by_width = (self.width() - self.side_min - self.GAP * len(columns)) / len(columns)
+        return int(max(self.MIN_COVER, min(by_height, by_width, self.MAX_COVER)))
+
+    def relayout(self) -> None:
+        columns = self.shown_columns()
+        w = self.cover_width()
+        h = min(self.height(), int(w * self.ASPECT) + self.CAPTION)
+        x = 0
+        for column in columns:
+            column.setGeometry(x, 0, w, h)
+            x += w + self.GAP
+        self.side.setGeometry(x, 0, max(self.width() - x, 0), self.height())
+
+    def resizeEvent(self, event: QtGui.QResizeEvent | None) -> None:
+        super().resizeEvent(event)
+        self.relayout()
+
+    def showEvent(self, event: QtGui.QShowEvent | None) -> None:
+        super().showEvent(event)
+        self.relayout()
+
+    def minimumSizeHint(self) -> QtCore.QSize:
+        n = len(self.shown_columns())
+        return QtCore.QSize(
+            n * (self.MIN_COVER + self.GAP) + self.side_min, int(self.MIN_COVER * self.ASPECT) + self.CAPTION
+        )
+
+    def sizeHint(self) -> QtCore.QSize:
+        n = len(self.shown_columns())
+        return QtCore.QSize(n * (300 + self.GAP) + self.side_min + 100, int(300 * self.ASPECT) + self.CAPTION)
+
+
 class AutoTagReviewPanel(QtWidgets.QWidget):
     """Inbox-style review of the latest Auto-Tag run."""
 
@@ -432,6 +522,8 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
     ratelimit = QtCore.pyqtSignal(float, float)
     logRequested = QtCore.pyqtSignal()
     countsChanged = QtCore.pyqtSignal()
+
+    STRIP_HEIGHT = 122
 
     def __init__(self, parent: QtWidgets.QWidget | None, cache_dir: pathlib.Path | None) -> None:
         super().__init__(parent)
@@ -449,6 +541,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self._writing: ReviewItem | None = None
         self._write_call: BackgroundCall | None = None
         self._shown: ReviewItem | None = None
+        self._match_shown = False
 
         # ----- sidebar -----
         self.categoryList = QtWidgets.QListWidget()
@@ -509,33 +602,24 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self.positionLabel.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
 
         self.archiveCover = CoverImageWidget(None, CoverImageWidget.ArchiveMode, None, expand_on_click=True)
-        self.archiveCover.showControls = False
-        self.archiveCover.setFixedSize(130, 196)
-        yours = QtWidgets.QLabel("Your file")
-        yours.setObjectName("caption")
-        yours.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        your_file = QtWidgets.QVBoxLayout()
-        your_file.setSpacing(6)
-        your_file.addWidget(self.archiveCover)
-        your_file.addWidget(yours)
-        your_file.addStretch(1)
+        self.archiveCover.setToolTip("Click to see it larger")
+        self.yourColumn = CoverColumn(self.archiveCover, "Your file")
+
+        self.matchCover = CoverImageWidget(None, CoverImageWidget.URLMode, cache_dir, expand_on_click=True)
+        self.matchCover.setToolTip("Click to see it larger")
+        self.matchColumn = CoverColumn(self.matchCover, "")
 
         self.candidateStrip = CandidateStrip(cache_dir)
         self.candidateStrip.currentChanged.connect(self._candidate_changed)
         self.candidateStrip.activated.connect(lambda _i: self.accept_current())
-        self.candidateStrip.setMinimumHeight(122)
+        self.candidateStrip.setMinimumHeight(self.STRIP_HEIGHT)
 
-        self.matchCover = CoverImageWidget(None, CoverImageWidget.URLMode, cache_dir, expand_on_click=False)
-        self.matchCover.showControls = False
-        self.matchCover.setFixedSize(66, 100)
         self.messageLabel = QtWidgets.QLabel()
         self.messageLabel.setObjectName("messageLabel")
         self.messageLabel.setWordWrap(True)
         message_page = QtWidgets.QWidget()
         message_layout = QtWidgets.QHBoxLayout(message_page)
         message_layout.setContentsMargins(0, 0, 0, 0)
-        message_layout.setSpacing(12)
-        message_layout.addWidget(self.matchCover, 0, QtCore.Qt.AlignmentFlag.AlignTop)
         message_layout.addWidget(self.messageLabel, 1, QtCore.Qt.AlignmentFlag.AlignTop)
 
         self.candidateArea = QtWidgets.QStackedWidget()
@@ -576,20 +660,20 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         header.addStretch(1)
         header.addWidget(self.positionLabel)
 
-        buttons = QtWidgets.QHBoxLayout()
+        self.buttonBar = QtWidgets.QWidget()
+        buttons = QtWidgets.QHBoxLayout(self.buttonBar)
+        buttons.setContentsMargins(0, 0, 0, 0)
         buttons.setSpacing(8)
         for button in (self.btnAccept, self.btnSearch, self.btnOpen, self.btnSkip):
             buttons.addWidget(button)
         buttons.addStretch(1)
 
-        review_page = QtWidgets.QWidget()
-        review_layout = QtWidgets.QVBoxLayout(review_page)
+        # The diff table sits beside the covers; a search replaces it (and hides the
+        # match cover, the candidate strip and the buttons) so it gets the room.
+        self.reviewPage = QtWidgets.QWidget()
+        review_layout = QtWidgets.QVBoxLayout(self.reviewPage)
         review_layout.setContentsMargins(0, 0, 0, 0)
-        review_layout.setSpacing(14)
-        review_layout.addWidget(self.candidateArea)
         review_layout.addWidget(self.diffTable, 1)
-        review_layout.addLayout(buttons)
-        self.reviewPage = review_page
 
         self.searchPanel = SearchPanel(None, cache_dir)
         self.searchPanel.issueChosen.connect(self._search_chose)
@@ -597,13 +681,10 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self.searchPanel.ratelimit.connect(self.ratelimit)
 
         self.bodyStack = QtWidgets.QStackedWidget()
-        self.bodyStack.addWidget(review_page)
+        self.bodyStack.addWidget(self.reviewPage)
         self.bodyStack.addWidget(self.searchPanel)
 
-        body = QtWidgets.QHBoxLayout()
-        body.setSpacing(18)
-        body.addLayout(your_file)
-        body.addWidget(self.bodyStack, 1)
+        self.compareRow = CompareRow([self.yourColumn, self.matchColumn], self.bodyStack)
 
         detail = QtWidgets.QWidget()
         detail.setObjectName("reviewDetail")
@@ -612,7 +693,9 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         detail_layout.setContentsMargins(18, 16, 18, 16)
         detail_layout.setSpacing(14)
         detail_layout.addLayout(header)
-        detail_layout.addLayout(body, 1)
+        detail_layout.addWidget(self.candidateArea)
+        detail_layout.addWidget(self.compareRow, 1)
+        detail_layout.addWidget(self.buttonBar)
         self.detail = detail
 
         self.emptyLabel = QtWidgets.QLabel("Nothing in this group.")
@@ -971,10 +1054,18 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         if md.is_empty or not md.series:
             md = parse_archive_filename(item.archive, self.config)
         series, issue, year = query_from_metadata(md)
-        self.bodyStack.setCurrentWidget(self.searchPanel)
+        self._show_body(self.searchPanel)
         self.searchPanel.start(series, issue, year, self.config, self.talker)
         if series:
             self.searchPanel.seriesTable.setFocus()
+
+    def _show_body(self, page: QtWidgets.QWidget) -> None:
+        searching = page is self.searchPanel
+        self.bodyStack.setCurrentWidget(page)
+        self.candidateArea.setHidden(searching)
+        self.buttonBar.setHidden(searching)
+        self.matchColumn.setHidden(searching or not self._match_shown)
+        self.compareRow.set_side_min(560 if searching else 360)
 
     def _searching(self) -> bool:
         return self.detailStack.currentWidget() is self.detail and self.bodyStack.currentWidget() is self.searchPanel
@@ -986,7 +1077,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self._write(item, issue.issue_id, "Picked by search")
 
     def _leave_search(self) -> None:
-        self.bodyStack.setCurrentWidget(self.reviewPage)
+        self._show_body(self.reviewPage)
         self.fileList.setFocus()
 
     def _escape(self) -> None:
@@ -1071,7 +1162,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self._shown = item
         if self._searching():
             self.searchPanel.cancel()
-        self.bodyStack.setCurrentWidget(self.reviewPage)
+        self._show_body(self.reviewPage)
         if item is None:
             if self.running:
                 text = "Results show up here as each archive is done. You can review while the run continues."
@@ -1080,7 +1171,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
             self.emptyLabel.setText(text)
             self.detailStack.setCurrentWidget(self.emptyLabel)
             self.archiveCover.clear()
-            self.matchCover.clear()
+            self._set_match_cover(None)
             return
 
         self.detailStack.setCurrentWidget(self.detail)
@@ -1098,26 +1189,38 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
 
         candidates = item.candidates if item.outcome == Outcome.needs_review else []
         if candidates:
-            self.candidateArea.setCurrentWidget(self.candidateStrip)
+            self._show_candidate_area(True)
             self.candidateStrip.set_candidates(candidates)
             self._candidate_changed(self.candidateStrip.current_index())
         else:
             self.candidateStrip.set_candidates([])
-            self.candidateArea.setCurrentWidget(self.candidateArea.widget(1))
             self.messageLabel.setText(self._message_for(item))
+            self._show_candidate_area(False)
             shown = item.result.md if item.result is not None and item.result.md is not None else None
             if shown is not None:
-                self._show_candidate_md(shown)
+                self._show_candidate_md(shown, "Tagged as" if item.outcome == Outcome.tagged else "Found")
             else:
-                self.matchCover.clear()
-                self.matchCover.setVisible(False)
+                self._set_match_cover(None)
                 self.diffTable.setRowCount(0)
+                self.diffTable.setVisible(False)
 
         self.btnAccept.setEnabled(bool(candidates) or item.can_retry_write)
         self._label_accept()
         self.btnSkip.setEnabled(row + 1 < self.fileList.count())
         if self.writing:
             self._show_saving()
+
+    def _show_candidate_area(self, strip: bool) -> None:
+        """Show the candidate cards, or a one-line message sized to its text."""
+        self.candidateStrip.setMinimumHeight(self.STRIP_HEIGHT if strip else 0)
+        self.candidateStrip.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding,
+            QtWidgets.QSizePolicy.Policy.Preferred if strip else QtWidgets.QSizePolicy.Policy.Ignored,
+        )
+        self.candidateArea.setCurrentIndex(0 if strip else 1)
+        width = self.candidateArea.width() if self.candidateArea.isVisible() else 600
+        message = max(self.messageLabel.heightForWidth(width), self.messageLabel.sizeHint().height())
+        self.candidateArea.setMaximumHeight(16777215 if strip else message)
 
     def _label_accept(self) -> None:
         item = self.current_item()
@@ -1142,14 +1245,24 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
     def _candidate_changed(self, index: int) -> None:
         match = self.current_candidate()
         if match is not None:
-            self._show_candidate_md(match.md)
+            self._show_candidate_md(match.md, f"Match {index + 1}")
         self._label_accept()
 
-    def _show_candidate_md(self, md: GenericMetadata) -> None:
-        if self.candidateArea.currentWidget() is not self.candidateStrip:
-            urls = [image.URL for image in [md._cover_image, *md._alternate_images] if image]
-            self.matchCover.setVisible(bool(urls))
-            self.matchCover.set_url_list(urls[:1])
+    def _set_match_cover(self, md: GenericMetadata | None, label: str = "") -> None:
+        url = md._cover_image.URL if md is not None and md._cover_image else ""
+        self._match_shown = bool(url)
+        if url and md is not None:
+            title = f"{md.series} #{md.issue}" if md.issue else str(md.series or "")
+            year = f"({md.year})" if md.year else ""
+            self.matchColumn.caption.setText(" · ".join(x for x in (label, " ".join(filter(None, (title, year)))) if x))
+            self.matchCover.set_url(url)
+        else:
+            self.matchCover.clear()
+        self.matchColumn.setHidden(self._searching() or not self._match_shown)
+        self.compareRow.relayout()
+
+    def _show_candidate_md(self, md: GenericMetadata, label: str = "") -> None:
+        self._set_match_cover(md, label)
         rows = metadata_diff(self._current_md, md)
         self.diffTable.setRowCount(len(rows))
         ink, muted, ok = QtGui.QColor(self.colors["ink"]), QtGui.QColor(self.colors["muted"]), self.colors["ok"]
@@ -1170,3 +1283,4 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
                 self.diffTable.setItem(r, c, cell)
         self.diffTable.resizeColumnsToContents()
         self.diffTable.horizontalHeader().setStretchLastSection(True)
+        self.diffTable.setVisible(bool(rows))
