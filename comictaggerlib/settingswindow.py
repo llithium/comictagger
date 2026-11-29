@@ -378,7 +378,7 @@ class SettingsWindow(QtWidgets.QDialog):
     def dir_test(self) -> None:
         self.lblDir.setText(
             str(pathlib.Path(self.leDirectory.text().strip()).resolve())
-            if self.cbxMoveFiles.isChecked() or self.cbxMoveOnly.isChecked() or self.cbxKapowarrNaming.isChecked()
+            if self.cbxMoveFiles.isChecked() or self.cbxMoveOnly.isChecked()
             else ""
         )
 

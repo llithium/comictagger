@@ -72,9 +72,36 @@ class RenameWindow(QtWidgets.QDialog):
         self.tag_names_changed = False
 
         self.btnSettings.clicked.connect(self.modify_settings)
+        self.cbxMoveFiles.toggled.connect(self.move_files_toggled)
+        self.cbxKapowarrNaming.toggled.connect(self.kapowarr_naming_toggled)
 
+        self.sync_quick_toggles()
         self.do_preview()
         qtutils.add_dialog_shortcuts(self)
+
+    def sync_quick_toggles(self) -> None:
+        """Show the rename settings that can be flipped without opening Preferences."""
+        settings = self.config[0]
+        destination = settings.File_Rename__dir.strip()
+        with QtCore.QSignalBlocker(self.cbxMoveFiles), QtCore.QSignalBlocker(self.cbxKapowarrNaming):
+            # Only Move always moves, so the quick toggle can't turn moving off.
+            self.cbxMoveFiles.setChecked(settings.File_Rename__move or settings.File_Rename__only_move)
+            self.cbxMoveFiles.setEnabled(not settings.File_Rename__only_move)
+            self.cbxKapowarrNaming.setChecked(settings.File_Rename__kapowarr_naming)
+            self.cbxKapowarrNaming.setEnabled(not settings.File_Rename__only_move)
+        self.cbxMoveFiles.setToolTip(
+            f"Move renamed files to {destination}"
+            if destination
+            else "Set Destination Directory in Rename Settings to choose where files are moved."
+        )
+
+    def move_files_toggled(self, checked: bool) -> None:
+        self.config[0].File_Rename__move = checked
+        self.do_preview()
+
+    def kapowarr_naming_toggled(self, checked: bool) -> None:
+        self.config[0].File_Rename__kapowarr_naming = checked
+        self.do_preview()
 
     def do_preview(self) -> None:
         self.twList.setRowCount(0)
@@ -97,8 +124,9 @@ class RenameWindow(QtWidgets.QDialog):
                 except MissingRenameDirectory:
                     OptionalMessageDialog.warning(
                         self,
-                        "Kapowarr library root required",
-                        "Set Destination Directory to the Kapowarr library root before previewing compatible renames.",
+                        "Destination Directory required",
+                        "Set Destination Directory before moving Kapowarr-compatible renames, "
+                        "or turn off Move files when renaming.",
                     )
                     return
                 except ValueError as e:
@@ -176,6 +204,7 @@ class RenameWindow(QtWidgets.QDialog):
     def settings_closed(self) -> None:
         self.config = self.settingswin.config
         self.tag_names_changed |= self.settingswin.tag_names_changed
+        self.sync_quick_toggles()
         self.do_preview()
 
     def accept(self) -> None:

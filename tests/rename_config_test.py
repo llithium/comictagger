@@ -92,3 +92,126 @@ def test_rename_target_lookup_failure_is_reported_without_stopping_other_archive
     assert blocked_target.name in message
     assert "Cannot inspect rename destination" in message
     assert CLI(settings, {}).rename(tmp_comic).status == Status.write_failure
+
+
+@pytest.mark.parametrize("move", [False, True])
+def test_kapowarr_naming_only_moves_files_when_move_is_checked(config, tmp_path, tmp_comic, qtbot, move):
+    settings = config.values
+    settings.File_Rename__kapowarr_naming = True
+    settings.File_Rename__move = move
+    settings.File_Rename__only_move = False
+    library = tmp_path / "library"
+    settings.File_Rename__dir = str(library)
+    settings.Runtime_Options__tags_read = ["cr"]
+    settings.Runtime_Options__dryrun = True
+    original_path = tmp_comic.path
+    metadata = GenericMetadata(series="Vampirella", issue="12", year=1971, volume=1)
+    assert tmp_comic.write_tags(metadata, "cr")
+
+    expected_name = "Vampirella (1971) Volume 01 Issue 012.cbz"
+    expected = (library if move else original_path.parent) / expected_name
+
+    parent = QtWidgets.QWidget()
+    qtbot.addWidget(parent)
+    preview = SettingsWindow(parent, config, {}, rename_example=lambda: (metadata, original_path.name))
+    assert preview.rename_test_name == expected_name
+    assert preview.lblDir.text() == (str(library.resolve()) if move else "")
+
+    rename = RenameWindow(parent, [tmp_comic], ["cr"], config, {})
+    assert rename.twList.item(0, 0).text() == str(expected.parent)
+    assert rename.twList.item(0, 2).text() == expected_name
+
+    result = CLI(settings, {}).rename(tmp_comic)
+    assert result.status == Status.success
+    assert result.renamed_path == expected
+
+    rename.accept()
+    assert expected.is_file()
+    assert not original_path.exists()
+    assert library.exists() == move
+
+
+def test_kapowarr_naming_without_move_does_not_need_a_destination(config, tmp_path, tmp_comic, qtbot):
+    settings = config.values
+    settings.File_Rename__kapowarr_naming = True
+    settings.File_Rename__move = False
+    settings.File_Rename__only_move = False
+    settings.File_Rename__dir = ""
+    settings.Runtime_Options__tags_read = ["cr"]
+    settings.Runtime_Options__dryrun = True
+    assert tmp_comic.write_tags(GenericMetadata(series="Vampirella", issue="12", year=1971), "cr")
+
+    result = CLI(settings, {}).rename(tmp_comic)
+
+    assert result.status == Status.success
+    assert result.renamed_path == tmp_comic.path.parent / "Vampirella (1971) Volume 01 Issue 012.cbz"
+
+
+def test_moving_kapowarr_renames_still_requires_a_destination(config, tmp_comic):
+    settings = config.values
+    settings.File_Rename__kapowarr_naming = True
+    settings.File_Rename__move = True
+    settings.File_Rename__only_move = False
+    settings.File_Rename__dir = ""
+    settings.Runtime_Options__tags_read = ["cr"]
+    settings.Runtime_Options__dryrun = True
+    assert tmp_comic.write_tags(GenericMetadata(series="Vampirella", issue="12", year=1971), "cr")
+
+    assert CLI(settings, {}).rename(tmp_comic).status == Status.rename_failure
+
+
+def test_rename_window_quick_toggles_update_settings_and_preview(config, tmp_path, tmp_comic, qtbot):
+    settings = config.values
+    settings.File_Rename__template = "{series} #{issue}"
+    settings.File_Rename__issue_number_padding = 3
+    settings.File_Rename__kapowarr_naming = False
+    settings.File_Rename__move = False
+    settings.File_Rename__only_move = False
+    library = tmp_path / "library"
+    settings.File_Rename__dir = str(library)
+    settings.Runtime_Options__tags_read = ["cr"]
+    original_path = tmp_comic.path
+    assert tmp_comic.write_tags(GenericMetadata(series="Vampirella", issue="12", year=1971), "cr")
+
+    parent = QtWidgets.QWidget()
+    qtbot.addWidget(parent)
+    rename = RenameWindow(parent, [tmp_comic], ["cr"], config, {})
+    assert not rename.cbxMoveFiles.isChecked()
+    assert not rename.cbxKapowarrNaming.isChecked()
+    assert str(library) in rename.cbxMoveFiles.toolTip()
+    assert rename.twList.item(0, 0).text() == str(original_path.parent)
+    assert rename.twList.item(0, 2).text() == "Vampirella #012.cbz"
+
+    rename.cbxMoveFiles.setChecked(True)
+    assert settings.File_Rename__move
+    assert rename.twList.item(0, 0).text() == str(library)
+
+    rename.cbxKapowarrNaming.setChecked(True)
+    assert settings.File_Rename__kapowarr_naming
+    assert rename.twList.item(0, 2).text() == "Vampirella (1971) Volume 01 Issue 012.cbz"
+
+    rename.cbxMoveFiles.setChecked(False)
+    assert not settings.File_Rename__move
+    assert rename.twList.item(0, 0).text() == str(original_path.parent)
+
+    rename.accept()
+    assert (original_path.parent / "Vampirella (1971) Volume 01 Issue 012.cbz").is_file()
+    assert not library.exists()
+
+
+def test_rename_window_move_toggle_is_locked_on_with_only_move(config, tmp_path, tmp_comic, qtbot):
+    settings = config.values
+    settings.File_Rename__kapowarr_naming = False
+    settings.File_Rename__move = False
+    settings.File_Rename__only_move = True
+    settings.File_Rename__dir = str(tmp_path / "library")
+    settings.Runtime_Options__tags_read = ["cr"]
+    assert tmp_comic.write_tags(GenericMetadata(series="Vampirella", issue="12"), "cr")
+
+    parent = QtWidgets.QWidget()
+    qtbot.addWidget(parent)
+    rename = RenameWindow(parent, [tmp_comic], ["cr"], config, {})
+
+    assert rename.cbxMoveFiles.isChecked()
+    assert not rename.cbxMoveFiles.isEnabled()
+    assert not rename.cbxKapowarrNaming.isEnabled()

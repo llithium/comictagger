@@ -553,7 +553,7 @@ class CLI:
         try:
             plan = RenamePlan.build(ca, md, self.config)
         except MissingRenameDirectory:
-            logger.error("%sKapowarr-compatible naming requires --dir to be set to the library root", msg_hdr)
+            logger.error("%sMoving Kapowarr-compatible renames requires --dir to be set", msg_hdr)
             return Result(Action.rename, Status.rename_failure, original_path, md=md)
         except ValueError:
             logger.exception(
