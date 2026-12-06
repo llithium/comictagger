@@ -516,3 +516,78 @@ def test_covers_sit_side_by_side_and_grow_with_the_window(panel, qtbot, monkeypa
     assert panel.candidateArea.maximumHeight() < panel.STRIP_HEIGHT
     panel.categoryList.setCurrentRow(list(Outcome).index(Outcome.needs_review))
     qtbot.waitUntil(lambda: panel.candidateArea.height() >= panel.STRIP_HEIGHT)
+
+
+def test_search_shows_the_picked_issue_beside_your_file(panel, qtbot, monkeypatch):
+    from comicapi.genericmetadata import ImageHash
+    from comictaggerlib.coverimagewidget import CoverImageWidget
+
+    monkeypatch.setattr(CoverImageWidget, "load_url", lambda self: self.load_default())
+
+    def issue(n: int, variants: int = 0) -> GenericMetadata:
+        md = GenericMetadata(series="Lost", issue=str(n), issue_id=f"i{n}", year=2004)
+        md._cover_image = ImageHash(URL=f"https://example.invalid/{n}.jpg", Hash=0, Kind="")
+        md._alternate_images = [
+            ImageHash(URL=f"https://example.invalid/{n}-{v}.jpg", Hash=0, Kind="") for v in range(variants)
+        ]
+        return md
+
+    panel.talker.name = "Test"
+    panel.talker.search_for_series.return_value = [series_result("Lost", "s1", 2004)]
+    panel.talker.fetch_issues_in_series.return_value = [issue(1), issue(2, variants=2)]
+    panel.categoryList.setCurrentRow(list(Outcome).index(Outcome.no_match))
+    panel.resize(1600, 1000)
+    panel.show()
+    qtbot.waitExposed(panel)
+    assert not panel.matchColumn.isVisible()
+
+    panel.search_current()
+    search = panel.searchPanel
+    qtbot.waitUntil(lambda: search.issueTable.rowCount() == 2)
+    assert not search.cover.isVisible()  # the review shows it, large, instead
+    assert search.lists.orientation() == QtCore.Qt.Orientation.Vertical
+    assert panel.matchColumn.isVisible()
+    assert panel.matchColumn.caption.text() == "Lost #1 (2004)"
+    assert panel.matchColumn.size() == panel.yourColumn.size()
+    assert panel.bodyStack.geometry().left() > panel.matchColumn.geometry().right()
+    assert panel.bodyStack.width() >= panel.compareRow.side_min
+
+    search.issueTable.setCurrentCell(1, 0)
+    assert panel.matchCover.url_list == [f"https://example.invalid/2{x}.jpg" for x in ("", "-0", "-1")]
+    assert panel.matchColumn.caption.text() == "Lost #2 (2004) · cover 1 of 3"
+    assert panel.matchColumn.btnNext.isVisible()
+    panel.matchColumn.btnNext.click()
+    assert panel.matchColumn.caption.text() == "Lost #2 (2004) · cover 2 of 3"
+    panel.matchColumn.btnPrevious.click()
+    panel.matchColumn.btnPrevious.click()
+    assert panel.matchColumn.caption.text() == "Lost #2 (2004) · cover 3 of 3"
+
+    panel._escape()  # no match to review, so the column goes away again
+    assert not panel.matchColumn.isVisible()
+
+
+def test_leaving_a_search_brings_back_the_match_under_review(panel, qtbot, monkeypatch):
+    from comicapi.genericmetadata import ImageHash
+    from comictaggerlib.coverimagewidget import CoverImageWidget
+
+    monkeypatch.setattr(CoverImageWidget, "load_url", lambda self: self.load_default())
+    for match in panel.current_item().candidates:
+        match.md._cover_image = ImageHash(URL=f"https://example.invalid/{match.md.issue_id}.jpg", Hash=0, Kind="")
+    panel.candidateStrip.set_current(1)
+    panel.talker.name = "Test"
+    panel.talker.search_for_series.return_value = [series_result("Saga", "s9", 2012)]
+    found = GenericMetadata(series="Saga", issue="9", issue_id="i9", year=2013)
+    found._cover_image = ImageHash(URL="https://example.invalid/i9.jpg", Hash=0, Kind="")
+    panel.talker.fetch_issues_in_series.return_value = [found]
+    panel.resize(1600, 1000)
+    panel.show()
+    qtbot.waitExposed(panel)
+
+    panel.search_current()
+    qtbot.waitUntil(lambda: panel.searchPanel.issueTable.rowCount() == 1)
+    assert panel.matchColumn.caption.text() == "Saga #9 (2013)"
+
+    panel._escape()
+    assert panel.matchColumn.caption.text() == "Match 2 · Saga Variant #54 (2018)"
+    assert panel.matchCover.url_list == ["https://example.invalid/2.jpg"]
+    assert not panel.matchColumn.btnNext.isVisible()

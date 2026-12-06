@@ -96,13 +96,25 @@ class SearchPanel(QtWidgets.QWidget):
     """Search a series name, pick a series, then pick an issue, without leaving the panel."""
 
     issueChosen = QtCore.pyqtSignal(object, object)  # GenericMetadata (issue), ComicSeries
+    coverChanged = QtCore.pyqtSignal(list, str)  # cover URLs (main cover first, then variants), caption
     canceled = QtCore.pyqtSignal()
     ratelimit = QtCore.pyqtSignal(float, float)
 
     def __init__(
-        self, parent: QtWidgets.QWidget | None, cache_dir: pathlib.Path | None, cancel_text: str = "Back to matches"
+        self,
+        parent: QtWidgets.QWidget | None,
+        cache_dir: pathlib.Path | None,
+        cancel_text: str = "Back to matches",
+        show_cover: bool = True,
+        stack_lists: bool = False,
     ) -> None:
+        """``show_cover=False`` leaves the cover to the host, which listens to ``coverChanged``.
+
+        ``stack_lists`` puts the issue list under the series list instead of beside it,
+        for a host that gives the panel a narrow, tall space.
+        """
         super().__init__(parent)
+        self.show_cover = show_cover
         self.setObjectName("searchPanel")
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
         self.literal = False
@@ -160,15 +172,20 @@ class SearchPanel(QtWidgets.QWidget):
         query.addWidget(self.btnSearch)
         query.addWidget(self.cbxPublisherFilter)
 
-        lists = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        orientation = QtCore.Qt.Orientation.Vertical if stack_lists else QtCore.Qt.Orientation.Horizontal
+        lists = QtWidgets.QSplitter(orientation)
+        lists.setObjectName("searchLists")
+        lists.setChildrenCollapsible(False)
         lists.addWidget(self.seriesTable)
         lists.addWidget(self.issueTable)
         lists.setStretchFactor(0, 3)
         lists.setStretchFactor(1, 2)
+        self.lists = lists
 
         body = QtWidgets.QHBoxLayout()
         body.addWidget(lists, 1)
         body.addWidget(self.cover)
+        self.cover.setVisible(show_cover)
 
         buttons = QtWidgets.QHBoxLayout()
         buttons.addWidget(self.btnUse)
@@ -335,7 +352,7 @@ class SearchPanel(QtWidgets.QWidget):
         self._loaded_series_id = None
         self.seriesTable.setRowCount(0)
         self.issueTable.setRowCount(0)
-        self.cover.clear()
+        self._show_cover([], "")
         self.btnUse.setEnabled(False)
 
     def _series_found(self, results: object) -> None:
@@ -405,7 +422,8 @@ class SearchPanel(QtWidgets.QWidget):
         self.issues = []
         self.issueTable.setRowCount(0)
         self.btnUse.setEnabled(False)
-        self.cover.set_url_list([series.image_url] if series.image_url else [])
+        year = f" ({series.start_year})" if series.start_year else ""
+        self._show_cover([series.image_url] if series.image_url else [], f"{series.name}{year} · series cover")
         self.status.setText(f"Loading issues of {series.name}…")
         self._run(
             lambda: [
@@ -454,9 +472,14 @@ class SearchPanel(QtWidgets.QWidget):
     def _issue_changed(self, row: int, _col: int, prev_row: int, _prev_col: int) -> None:
         issue = self.current_issue()
         if issue is not None:
-            urls = [image.URL for image in [issue._cover_image, *issue._alternate_images] if image]
-            self.cover.set_url_list(urls)
+            urls = [image.URL for image in [issue._cover_image, *issue._alternate_images] if image and image.URL]
+            self._show_cover(urls, issue_caption(issue, self.current_series()))
         self._label_use()
+
+    def _show_cover(self, urls: list[str], caption: str) -> None:
+        if self.show_cover:
+            self.cover.set_url_list(urls)
+        self.coverChanged.emit(urls, caption if urls else "")
 
     def _label_use(self) -> None:
         issue = self.current_issue()
@@ -465,6 +488,14 @@ class SearchPanel(QtWidgets.QWidget):
             self.btnUse.setText("Saving tags…")
         elif issue is not None:
             self.btnUse.setText(f"Use issue #{issue.issue}" if issue.issue else "Use this issue")
+
+
+def issue_caption(issue: GenericMetadata, series: ComicSeries | None = None) -> str:
+    """“Saga #54 (2018)”, naming the series from the issue, else from the series it was picked in."""
+    name = issue.series or (series.name if series is not None else "")
+    title = f"{name} #{issue.issue}" if issue.issue else name
+    year = f"({issue.year})" if issue.year else ""
+    return " ".join(x for x in (title, year) if x)
 
 
 def query_from_metadata(md: GenericMetadata) -> tuple[str, str, int | None]:
