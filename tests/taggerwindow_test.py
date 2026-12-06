@@ -749,3 +749,29 @@ def test_sidebar_shows_file_size_and_cover_dimensions(workspace, tmp_comic, qtbo
     assert "px" not in cover.label.text()
     qtbot.waitUntil(lambda: cover.page_loader is None)
     assert cover.label.text().startswith("Page 2") and cover.label.text().endswith(" px")
+
+
+def test_auto_tag_stopped_before_any_result_returns_to_editor(workspace, tmp_comic, qtbot):
+    window = workspace
+    window.open_file_event(QtCore.QUrl.fromLocalFile(str(tmp_comic.path)))
+    qtbot.waitUntil(lambda: window.comic_archive is not None)
+    archive = window.comic_archive
+
+    window.autoTagReview.begin_run([archive], window.config[0], window.current_talker())
+    window.show_review()
+    assert window.in_review()
+    assert window.actionEditorView.isVisible()
+
+    # Stopped before the first archive was done: nothing came back, so the review would be empty.
+    window.autoTagReview.finish_run()
+
+    assert not window.in_review()
+    assert window.splitter.isVisible()
+    assert window.actionEditorView.isChecked()
+    assert not window.actionReviewView.isVisible()
+
+    # Opening the review from the Window menu with nothing in it keeps the editor up.
+    window.show_review()
+    assert not window.in_review()
+    assert window.splitter.isVisible()
+    assert "No Auto-Tag results" in window.statusBar().currentMessage()

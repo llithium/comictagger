@@ -2442,17 +2442,29 @@ class TaggerWindow(QtWidgets.QMainWindow):
         self.autoTagReview.ratelimit.connect(self.on_ratelimit)
         self.autoTagReview.countsChanged.connect(self._update_review_switch)
 
+    def has_review(self) -> bool:
+        return bool(self.autoTagReview.items) or self.autoTagReview.running
+
     def _update_review_switch(self) -> None:
-        has_review = bool(self.autoTagReview.items) or self.autoTagReview.running
+        has_review = self.has_review()
         self.actionReviewView.setVisible(has_review)
         self.actionEditorView.setVisible(has_review)
         pending = self.autoTagReview.pending_count()
         self.actionReviewView.setText(f"Review · {pending}" if pending else "Review")
+        if not has_review and self.in_review():
+            # With nothing left in the review the switch is hidden, so go back to the editor rather than
+            # leaving an empty review with no way out (e.g. a run stopped before any archive was done).
+            self.show_editor_view()
 
     def in_review(self) -> bool:
         return not self.autoTagReview.isHidden()
 
     def show_review(self) -> None:
+        if not self.has_review():
+            self.statusBar().showMessage("No Auto-Tag results to review", 5000)
+            if self.in_review():
+                self.show_editor_view()
+            return
         self.welcome.hide()
         self.splitter.hide()
         self.toolBar.show()
