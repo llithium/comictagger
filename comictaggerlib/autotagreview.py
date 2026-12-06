@@ -26,7 +26,7 @@ from comictaggerlib.ctsettings import ct_ns
 from comictaggerlib.md import parse_archive_filename, prepare_metadata, read_configured_tags, write_selected_tags
 from comictaggerlib.optionalmsgdialog import OptionalMessageDialog
 from comictaggerlib.resulttypes import Action, IssueResult, MatchStatus, OnlineMatchResults, Result, Status
-from comictaggerlib.searchpanel import BackgroundCall, SearchPanel, query_from_metadata
+from comictaggerlib.searchpanel import BackgroundCall, SearchPanel, issue_caption, query_from_metadata
 from comictaggerlib.workspacestyle import DEFAULT_COLORS, Painter, ThumbnailCache, chip, section_label, set_property
 from comictalker.comictalker import ComicTalker, TalkerError
 
@@ -424,26 +424,81 @@ class CandidateStrip(QtWidgets.QScrollArea):
 
 
 class CoverColumn(QtWidgets.QWidget):
-    """A large cover with a caption under it."""
+    """A large cover with a caption under it.
+
+    When the cover has variants (alternate covers), arrows beside the caption step
+    through them and the caption says which one is showing.
+    """
 
     def __init__(self, cover: CoverImageWidget, caption: str) -> None:
         super().__init__()
         self.cover = cover
         self.cover.showControls = False
+        self.cover.update_controls()
         self.cover.setMinimumSize(0, 0)
         self.cover.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Ignored)
+        self._caption = caption
         self.caption = QtWidgets.QLabel(caption)
         self.caption.setObjectName("caption")
         self.caption.setAlignment(QtCore.Qt.AlignmentFlag.AlignHCenter | QtCore.Qt.AlignmentFlag.AlignTop)
         self.caption.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.caption.setWordWrap(True)
+        self.btnPrevious = self._arrow(":/graphics/left.png", "Previous cover", -1)
+        self.btnNext = self._arrow(":/graphics/right.png", "Next cover", 1)
+
         # A fixed caption height keeps covers side by side the same size even when one caption wraps.
-        self.caption.setFixedHeight(CompareRow.CAPTION - 6)
+        caption_row = QtWidgets.QWidget()
+        caption_row.setFixedHeight(CompareRow.CAPTION - 6)
+        row = QtWidgets.QHBoxLayout(caption_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        row.addWidget(self.btnPrevious, 0, QtCore.Qt.AlignmentFlag.AlignTop)
+        row.addWidget(self.caption, 1)
+        row.addWidget(self.btnNext, 0, QtCore.Qt.AlignmentFlag.AlignTop)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         layout.addWidget(self.cover, 1)
-        layout.addWidget(self.caption)
+        layout.addWidget(caption_row)
+        self._update_caption()
+
+    def _arrow(self, icon: str, name: str, step: int) -> QtWidgets.QToolButton:
+        button = QtWidgets.QToolButton()
+        button.setIcon(QtGui.QIcon(icon))
+        button.setAutoRaise(True)
+        button.setToolTip(name)
+        button.setAccessibleName(name)
+        button.clicked.connect(lambda: self.step(step))
+        return button
+
+    def set_urls(self, urls: list[str], caption: str) -> None:
+        self.cover.set_url_list(urls)
+        self._caption = caption
+        self._update_caption()
+
+    def variant_count(self) -> int:
+        cover = self.cover
+        if cover.mode != CoverImageWidget.AltCoverMode or cover.imageIndex < 0:
+            return 1
+        return cover.imageCount
+
+    def step(self, delta: int) -> None:
+        if self.variant_count() < 2:
+            return
+        if delta > 0:
+            self.cover.increment_image()
+        else:
+            self.cover.decrement_image()
+        self._update_caption()
+
+    def _update_caption(self) -> None:
+        count = self.variant_count()
+        text = self._caption
+        if count > 1:
+            text = " · ".join(x for x in (text, f"cover {self.cover.imageIndex + 1} of {count}") if x)
+        self.caption.setText(text)
+        self.btnPrevious.setVisible(count > 1)
+        self.btnNext.setVisible(count > 1)
 
 
 class CompareRow(QtWidgets.QWidget):
@@ -541,7 +596,10 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self._writing: ReviewItem | None = None
         self._write_call: BackgroundCall | None = None
         self._shown: ReviewItem | None = None
-        self._match_shown = False
+        # (cover URLs, caption) for the match column: one from the review, one from a search.
+        self._review_cover: tuple[list[str], str] = ([], "")
+        self._search_cover: tuple[list[str], str] = ([], "")
+        self._match_showing: tuple[list[str], str] | None = None
 
         # ----- sidebar -----
         self.categoryList = QtWidgets.QListWidget()
@@ -605,7 +663,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self.archiveCover.setToolTip("Click to see it larger")
         self.yourColumn = CoverColumn(self.archiveCover, "Your file")
 
-        self.matchCover = CoverImageWidget(None, CoverImageWidget.URLMode, cache_dir, expand_on_click=True)
+        self.matchCover = CoverImageWidget(None, CoverImageWidget.AltCoverMode, cache_dir, expand_on_click=True)
         self.matchCover.setToolTip("Click to see it larger")
         self.matchColumn = CoverColumn(self.matchCover, "")
 
@@ -668,14 +726,16 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
             buttons.addWidget(button)
         buttons.addStretch(1)
 
-        # The diff table sits beside the covers; a search replaces it (and hides the
-        # match cover, the candidate strip and the buttons) so it gets the room.
+        # The diff table sits beside the covers. A search replaces it (and hides the
+        # candidate strip and the buttons) so it gets the room; the match cover then
+        # shows the issue picked in the search, next to your file at the same size.
         self.reviewPage = QtWidgets.QWidget()
         review_layout = QtWidgets.QVBoxLayout(self.reviewPage)
         review_layout.setContentsMargins(0, 0, 0, 0)
         review_layout.addWidget(self.diffTable, 1)
 
-        self.searchPanel = SearchPanel(None, cache_dir)
+        self.searchPanel = SearchPanel(None, cache_dir, show_cover=False, stack_lists=True)
+        self.searchPanel.coverChanged.connect(self._search_cover_changed)
         self.searchPanel.issueChosen.connect(self._search_chose)
         self.searchPanel.canceled.connect(self._leave_search)
         self.searchPanel.ratelimit.connect(self.ratelimit)
@@ -1054,6 +1114,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         if md.is_empty or not md.series:
             md = parse_archive_filename(item.archive, self.config)
         series, issue, year = query_from_metadata(md)
+        self._search_cover = ([], "")
         self._show_body(self.searchPanel)
         self.searchPanel.start(series, issue, year, self.config, self.talker)
         if series:
@@ -1064,8 +1125,22 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self.bodyStack.setCurrentWidget(page)
         self.candidateArea.setHidden(searching)
         self.buttonBar.setHidden(searching)
-        self.matchColumn.setHidden(searching or not self._match_shown)
-        self.compareRow.set_side_min(560 if searching else 360)
+        self._sync_match_column()
+        self.compareRow.set_side_min(460 if searching else 360)
+
+    def _search_cover_changed(self, urls: list[str], caption: str) -> None:
+        self._search_cover = (list(urls), caption)
+        self._sync_match_column()
+
+    def _sync_match_column(self) -> None:
+        """Show the search's pick while searching, else the match being reviewed."""
+        searching = self.bodyStack.currentWidget() is self.searchPanel
+        urls, caption = shown = self._search_cover if searching else self._review_cover
+        if shown != self._match_showing:  # unchanged: keep the variant the user stepped to
+            self._match_showing = shown
+            self.matchColumn.set_urls(urls, caption)
+        self.matchColumn.setHidden(not urls)
+        self.compareRow.relayout()
 
     def _searching(self) -> bool:
         return self.detailStack.currentWidget() is self.detail and self.bodyStack.currentWidget() is self.searchPanel
@@ -1249,17 +1324,13 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self._label_accept()
 
     def _set_match_cover(self, md: GenericMetadata | None, label: str = "") -> None:
-        url = md._cover_image.URL if md is not None and md._cover_image else ""
-        self._match_shown = bool(url)
-        if url and md is not None:
-            title = f"{md.series} #{md.issue}" if md.issue else str(md.series or "")
-            year = f"({md.year})" if md.year else ""
-            self.matchColumn.caption.setText(" · ".join(x for x in (label, " ".join(filter(None, (title, year)))) if x))
-            self.matchCover.set_url(url)
-        else:
-            self.matchCover.clear()
-        self.matchColumn.setHidden(self._searching() or not self._match_shown)
-        self.compareRow.relayout()
+        urls: list[str] = []
+        caption = ""
+        if md is not None and md._cover_image and md._cover_image.URL:
+            urls = [md._cover_image.URL, *(image.URL for image in md._alternate_images if image and image.URL)]
+            caption = " · ".join(x for x in (label, issue_caption(md)) if x)
+        self._review_cover = (urls, caption)
+        self._sync_match_column()
 
     def _show_candidate_md(self, md: GenericMetadata, label: str = "") -> None:
         self._set_match_cover(md, label)
