@@ -26,11 +26,17 @@ defaults:
 
 jobs:
   build-and-test:
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.10', '3.14']
+        # The newest Python runs on macOS, which also builds the app. The oldest supported Python runs on
+        # Linux: macOS runners are scarce, and two macOS jobs often sat queued until GitHub cancelled them.
+        include:
+          - os: macos-15
+            python-version: '3.14'
+          - os: ubuntu-latest
+            python-version: '3.10'
 
     steps:
       - uses: actions/checkout@v7
@@ -48,11 +54,20 @@ jobs:
             pyproject.toml
 
       - name: Install macOS dependencies
+        if: runner.os == 'macOS'
         run: |
           brew install icu4c pkg-config
           echo "PKG_CONFIG_PATH=$(brew --prefix icu4c)/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "$(brew --prefix icu4c)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix icu4c)/sbin" >> "$GITHUB_PATH"
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # ICU for PyICU; the rest lets Qt run headless (offscreen) for the GUI tests.
+          sudo apt-get install -y --no-install-recommends libicu-dev pkg-config \
+            libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libnss3 libasound2t64
 
       - name: Install tox
         run: python -m pip install --upgrade tox
@@ -61,11 +76,11 @@ jobs:
         run: python -m tox p
 
       - name: Build release artifacts
-        if: matrix.python-version == '3.14'
+        if: runner.os == 'macOS'
         run: python -m tox r -m build
 
       - name: Archive production artifacts
-        if: matrix.python-version == '3.14'
+        if: runner.os == 'macOS'
         uses: actions/upload-artifact@v7
         with:
           name: ComicTagger-macOS-arm64

@@ -775,3 +775,30 @@ def test_auto_tag_stopped_before_any_result_returns_to_editor(workspace, tmp_com
     assert not window.in_review()
     assert window.splitter.isVisible()
     assert "No Auto-Tag results" in window.statusBar().currentMessage()
+
+
+def test_startup_version_check_does_not_block_the_window(workspace, monkeypatch, qtbot):
+    import threading
+    import time
+
+    from comictaggerlib import taggerwindow
+
+    release = threading.Event()
+    seen = []
+
+    class SlowChecker:
+        def get_latest_version(self):
+            release.wait(timeout=5)
+            return ("", "")
+
+    monkeypatch.setattr(taggerwindow, "VersionChecker", SlowChecker)
+    workspace.versionChecked.disconnect()
+    workspace.versionChecked.connect(seen.append)
+
+    started = time.monotonic()
+    workspace.check_latest_version_online()
+    assert time.monotonic() - started < 0.5
+    assert not seen
+
+    release.set()
+    qtbot.waitUntil(lambda: seen == [("", "")])
