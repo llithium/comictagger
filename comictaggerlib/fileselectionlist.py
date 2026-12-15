@@ -16,26 +16,29 @@
 # limitations under the License.
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import pathlib
 import platform
+import queue
+import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import cast
 
 from PyQt6 import QtCore, QtGui, QtWidgets, uic
 
 from comicapi import utils
-from comicapi.comicarchive import ComicArchive
+from comicapi.comicarchive import ComicArchive, archivers, load_archive_plugins, load_tag_plugins
 from comicapi.genericmetadata import GenericMetadata
 from comictaggerlib.ctsettings import ct_ns
 from comictaggerlib.graphics import graphics_path
 from comictaggerlib.optionalmsgdialog import OptionalMessageDialog
 from comictaggerlib.resulttypes import OnlineMatchResults
 from comictaggerlib.ui import ui_path
-from comictaggerlib.ui.qtutils import center_window_on_parent
 from comictaggerlib.ui.rarhelp import LINUX_RAR_HELP, MAC_RAR_HELP, WINDOWS_RAR_HELP
 from comictaggerlib.workspacestyle import DEFAULT_COLORS, ElidedLabel, Painter, ThumbnailCache
 
@@ -63,9 +66,34 @@ def prepare_path_item(path: str, nocover_path: str, preferred_hash: str) -> Prep
     )
 
 
+# Archives are read a few at a time, so files still in the cloud download side by side.
+LOAD_WORKERS = 6
+# How often (seconds) archives that have been read are handed to the list while a folder loads.
+LOAD_BATCH_INTERVAL = 0.15
+
+# Item data roles on a row's file name item. Rows still being read have no archive (UserRole is None);
+# they keep their path here, and PENDING_ROLE says why they're waiting ("cloud" or "reading").
+PATH_ROLE = QtCore.Qt.ItemDataRole.UserRole + 1
+PENDING_ROLE = QtCore.Qt.ItemDataRole.UserRole + 2
+
+
+def comic_extensions() -> frozenset[str]:
+    """File extensions the enabled archivers open, lower case."""
+    load_archive_plugins()
+    return frozenset(ext.lower() for archiver in archivers if archiver.enabled for ext in archiver.supported_extensions)
+
+
 class PathLoadThread(QtCore.QThread):
-    progress = QtCore.pyqtSignal(str)
-    loaded = QtCore.pyqtSignal(object)
+    """Finds the files under the opened paths, then reads them a few at a time.
+
+    ``found`` comes first, as soon as the folders have been listed, with the files that look like comics by
+    their extension, so the list can show them before they're read (or downloaded from the cloud). ``prepared``
+    then hands over batches of ``(index, path, PreparedPathItem | None)`` as files are read, in the order they
+    finish; ``None`` means the file isn't a comic archive.
+    """
+
+    found = QtCore.pyqtSignal(object, int)  # [(path, in_cloud)], number of files found
+    prepared = QtCore.pyqtSignal(object)
     error = QtCore.pyqtSignal(object)
 
     def __init__(self, paths: list[str], nocover_path: str, preferred_hash: str, recursive: bool) -> None:
@@ -78,20 +106,80 @@ class PathLoadThread(QtCore.QThread):
     def run(self) -> None:
         try:
             files = utils.get_recursive_filelist(self.paths) if self.recursive else self.paths
-            prepared_items = []
-            for path in files:
-                if self.isInterruptionRequested():
-                    return
-                self.progress.emit(path)
-                prepared = prepare_path_item(path, self.nocover_path, self.preferred_hash)
-                if prepared is not None:
-                    prepared_items.append(prepared)
-            if not self.isInterruptionRequested():
-                self.loaded.emit(prepared_items)
+            if self.isInterruptionRequested():
+                return
+            # Load plugins once here, before the readers below would race to do it.
+            load_archive_plugins()
+            load_tag_plugins()
+            extensions = comic_extensions()
+            self.found.emit(
+                [
+                    (path, utils.is_cloud_placeholder(path))
+                    for path in files
+                    if os.path.splitext(path)[1].lower() in extensions
+                ],
+                len(files),
+            )
+            self._prepare_all(files)
         except Exception as error:
             logger.exception("Failed while loading comic paths")
             if not self.isInterruptionRequested():
                 self.error.emit(error)
+
+    def _prepare(self, path: str) -> PreparedPathItem | None:
+        if self.isInterruptionRequested():
+            return None
+        try:
+            return prepare_path_item(path, self.nocover_path, self.preferred_hash)
+        except Exception:
+            logger.exception("Could not read %s", path)
+            return None
+
+    def _prepare_all(self, files: list[str]) -> None:
+        if not files:
+            return
+        finished: queue.SimpleQueue[tuple[int, str, Future[PreparedPathItem | None]]] = queue.SimpleQueue()
+        pool = ThreadPoolExecutor(max_workers=min(LOAD_WORKERS, len(files)), thread_name_prefix="comic-load")
+        try:
+            for index, path in enumerate(files):
+                future = pool.submit(self._prepare, path)
+                future.add_done_callback(functools.partial(lambda i, p, f: finished.put((i, p, f)), index, path))
+            batch: list[tuple[int, str, PreparedPathItem | None]] = []
+            last_sent = time.monotonic()
+            remaining = len(files)
+            while remaining:
+                try:
+                    index, path, future = finished.get(timeout=LOAD_BATCH_INTERVAL)
+                except queue.Empty:
+                    pass
+                else:
+                    remaining -= 1
+                    batch.append((index, path, None if future.cancelled() else future.result()))
+                if self.isInterruptionRequested():
+                    return
+                if batch and (not remaining or time.monotonic() - last_sent >= LOAD_BATCH_INTERVAL):
+                    self.prepared.emit(batch)
+                    batch = []
+                    last_sent = time.monotonic()
+        finally:
+            # Don't wait for files still downloading: their results are dropped.
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+@dataclass
+class _PathLoad:
+    """Book-keeping for one File/Folder Open while it's being read."""
+
+    total: int = 0
+    done: int = 0
+    added: int = 0
+    # Results by the file's position in the request, until the first archive in that order is selected.
+    results: dict[int, PreparedPathItem | None] = field(default_factory=dict)
+    next_index: int = 0
+    selected: bool = False
+    stopped: bool = False
+    failed: bool = False
+    placeholders: set[pathlib.Path] = field(default_factory=set)
 
 
 class _CardInfoSignals(QtCore.QObject):
@@ -299,9 +387,12 @@ class FileSelectionList(QtWidgets.QWidget):
         self.review_blank_draft = review_blank_draft
         self.rar_ro_shown = False
         self.path_load_threads: set[PathLoadThread] = set()
-        self.path_load_dialogs: dict[PathLoadThread, QtWidgets.QProgressDialog] = {}
+        self._loads: dict[PathLoadThread, _PathLoad] = {}
+        # Rows shown for files that are still being read (or downloaded), by path.
+        self._pending: dict[pathlib.Path, QtWidgets.QTableWidgetItem] = {}
+        self._auto_selecting = False
         self._verifying_draft_transition = False
-        self._deferred_path_loads: list[list[PreparedPathItem]] = []
+        self._deferred_path_loads: list[Callable[[], None]] = []
         self._setup_card_view()
 
     # ----- card view -----
@@ -392,6 +483,7 @@ class FileSelectionList(QtWidgets.QWidget):
         column.setSpacing(8)
         column.addLayout(top)
         column.addLayout(tools)
+        column.addWidget(self._make_load_bar())
         column.addWidget(self.twList, 1)
         cast(QtWidgets.QBoxLayout, outer).addLayout(column)
 
@@ -413,6 +505,31 @@ class FileSelectionList(QtWidgets.QWidget):
         self._title_timer.timeout.connect(self._rows_changed)
         self.twList.model().rowsInserted.connect(self._title_timer.start)
         self.twList.model().rowsRemoved.connect(self._title_timer.start)
+
+    def _make_load_bar(self) -> QtWidgets.QWidget:
+        """A slim "Reading 12 of 340" line with a Stop button, shown while files are being read."""
+        self.loadBar = QtWidgets.QWidget()
+        self.loadBar.setObjectName("fileLoadBar")
+        self.loadLabel = ElidedLabel()
+        self.loadLabel.setObjectName("fileLoadLabel")
+        self.loadProgress = QtWidgets.QProgressBar()
+        self.loadProgress.setObjectName("fileLoadProgress")
+        self.loadProgress.setTextVisible(False)
+        self.loadProgress.setFixedHeight(6)
+        self.loadProgress.setAccessibleName("Reading files")
+        self.loadStop = QtWidgets.QToolButton()
+        self.loadStop.setText("Stop")
+        self.loadStop.setToolTip("Stop reading files; the ones already read stay in the list")
+        self.loadStop.clicked.connect(self.stop_loading)
+        layout = QtWidgets.QGridLayout(self.loadBar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setHorizontalSpacing(6)
+        layout.setVerticalSpacing(3)
+        layout.addWidget(self.loadLabel, 0, 0)
+        layout.addWidget(self.loadStop, 0, 1, 2, 1)
+        layout.addWidget(self.loadProgress, 1, 0)
+        self.loadBar.hide()
+        return self.loadBar
 
     def _view_toggled(self, cards: bool) -> None:
         self.set_card_view(cards)
@@ -458,6 +575,9 @@ class FileSelectionList(QtWidgets.QWidget):
     def statuses(self, row: int) -> list[tuple[str, str]]:
         """The chips a card shows for a row: unsaved edits, read-only, the Auto-Tag result and tags."""
         chips: list[tuple[str, str]] = []
+        pending = self.row_pending(row)
+        if pending:
+            return [("In cloud" if pending == "cloud" else "Reading…", "muted")]
         if self.dirty_flag and row == self.twList.currentRow():
             chips.append(("Unsaved", "acc"))
         readonly = self.twList.item(row, self.readonlyColNum)
@@ -486,10 +606,10 @@ class FileSelectionList(QtWidgets.QWidget):
             self.twList.setRowHidden(row, hidden)
 
     def _rows_changed(self) -> None:
-        archives = [ca for row in range(self.twList.rowCount()) if (ca := self.get_archive_by_row(row)) is not None]
-        folders = {ca.path.parent for ca in archives}
+        paths = [path for row in range(self.twList.rowCount()) if (path := self.row_path(row)) is not None]
+        folders = {path.parent for path in paths}
         name = next(iter(folders)).name if len(folders) == 1 else "Files"
-        self.listTitle.set_full_text(f"{name} · {len(archives)}".upper() if archives else "FILES")
+        self.listTitle.set_full_text(f"{name} · {len(paths)}".upper() if paths else "FILES")
         self.listTitle.setToolTip(str(next(iter(folders))) if len(folders) == 1 else "")
         if self.filterEdit.text():
             self.apply_filter()
@@ -519,7 +639,8 @@ class FileSelectionList(QtWidgets.QWidget):
         """The two lines a card shows: series and issue (from the tags, else the file name), and the file name."""
         archive = self.get_archive_by_row(row)
         if archive is None:
-            return "", ""
+            path = self.row_path(row)
+            return (path.name, path.name) if path is not None else ("", "")
         key = str(archive.path)
         filename = archive.path.name
         if key not in self._card_titles:
@@ -711,6 +832,20 @@ class FileSelectionList(QtWidgets.QWidget):
                 return item.data(QtCore.Qt.ItemDataRole.UserRole)
         return None
 
+    def row_path(self, row: int) -> pathlib.Path | None:
+        """The file a row shows, including rows whose archive is still being read."""
+        archive = self.get_archive_by_row(row)
+        if archive is not None:
+            return archive.path
+        item = self.twList.item(row, FileSelectionList.dataColNum) if row >= 0 else None
+        path = item.data(PATH_ROLE) if item is not None else None
+        return pathlib.Path(path) if path else None
+
+    def row_pending(self, row: int) -> str:
+        """Why a row's file isn't ready yet ("cloud" or "reading"), or "" once it has been read."""
+        item = self.twList.item(row, FileSelectionList.dataColNum) if row >= 0 else None
+        return (item.data(PENDING_ROLE) or "") if item is not None else ""
+
     def get_current_archive(self) -> ComicArchive | None:
         return self.get_archive_by_row(self.twList.currentRow())
 
@@ -732,8 +867,15 @@ class FileSelectionList(QtWidgets.QWidget):
 
     def _finish_deferred_path_loads(self) -> None:
         pending_loads, self._deferred_path_loads = self._deferred_path_loads, []
-        for prepared_items in pending_loads:
-            self._finish_path_load(prepared_items)
+        for step in pending_loads:
+            step()
+
+    def _run_or_defer(self, step: Callable[[], None]) -> None:
+        """Run a step of a load now, or after the draft prompt that's open has been answered."""
+        if self._verifying_draft_transition:
+            self._deferred_path_loads.append(step)
+        else:
+            step()
 
     def remove_selection(self) -> None:
         archives = self.get_selected_archive_list()
@@ -750,12 +892,6 @@ class FileSelectionList(QtWidgets.QWidget):
     def add_path_list(self, pathlist: list[str], recursive: bool = True) -> None:
         if not pathlist:
             return
-        progress_dialog = QtWidgets.QProgressDialog("Finding comic archives…", "Cancel", 0, 0, parent=self)
-        progress_dialog.setWindowTitle("Adding Files")
-        progress_dialog.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
-        progress_dialog.setMinimumDuration(300)
-        center_window_on_parent(progress_dialog)
-
         thread = PathLoadThread(
             pathlist,
             str(graphics_path / "nocover.png"),
@@ -763,49 +899,209 @@ class FileSelectionList(QtWidgets.QWidget):
             recursive,
         )
         self.path_load_threads.add(thread)
-        self.path_load_dialogs[thread] = progress_dialog
-        progress_dialog.canceled.connect(thread.requestInterruption)
-        thread.progress.connect(progress_dialog.setLabelText)
-        thread.loaded.connect(self._finish_path_load)
+        self._loads[thread] = _PathLoad()
+        thread.found.connect(self._path_load_found)
+        thread.prepared.connect(self._path_load_prepared)
         thread.error.connect(self._path_load_error)
         thread.finished.connect(self._path_load_finished)
+        self._update_load_bar()
         thread.start()
 
-    def _finish_path_load(self, prepared_items: list[PreparedPathItem]) -> None:
-        if self._verifying_draft_transition:
-            self._deferred_path_loads.append(prepared_items)
-            return
+    def stop_loading(self) -> None:
+        """Stop reading the files being opened. Files already read stay; the rest are dropped."""
+        for load in self._loads.values():
+            load.stopped = True
+        for thread in self.path_load_threads:
+            thread.requestInterruption()
+        self._update_load_bar()
 
-        if prepared_items and self.twList.rowCount() == 0 and self.dirty_flag:
+    def _sender_load(self) -> tuple[PathLoadThread, _PathLoad] | None:
+        thread = self.sender()
+        if isinstance(thread, PathLoadThread) and thread in self._loads:
+            return thread, self._loads[thread]
+        return None
+
+    def _path_load_found(self, candidates: list[tuple[str, bool]], total: int) -> None:
+        if (sender := self._sender_load()) is not None:
+            self._run_or_defer(functools.partial(self._show_found, *sender, candidates, total))
+
+    def _path_load_prepared(self, batch: list[tuple[int, str, PreparedPathItem | None]]) -> None:
+        if (sender := self._sender_load()) is not None:
+            self._run_or_defer(functools.partial(self._apply_prepared, *sender, batch))
+
+    def _path_load_error(self, error: Exception) -> None:
+        if (sender := self._sender_load()) is not None:
+            sender[1].failed = True
+        OptionalMessageDialog.critical(self, "File/Folder Open", f"Failed to load comic archives: {error}")
+
+    def _path_load_finished(self) -> None:
+        thread = self.sender()
+        if not isinstance(thread, PathLoadThread):
+            return
+        self.path_load_threads.discard(thread)
+        load = self._loads.get(thread)
+        if load is not None:
+            self._run_or_defer(functools.partial(self._end_load, thread, load))
+        thread.deleteLater()
+
+    def _show_found(
+        self, thread: PathLoadThread, load: _PathLoad, candidates: list[tuple[str, bool]], total: int
+    ) -> None:
+        """List the files that look like comics right away, before they're read or downloaded."""
+        load.total = total
+        if load.stopped or (self.twList.rowCount() == 0 and self.dirty_flag):
+            # With a blank draft open, the first archive read asks what to do with it; show nothing before that.
+            self._update_load_bar()
+            return
+        self.twList.setSortingEnabled(False)
+        try:
+            for name, in_cloud in candidates:
+                path = pathlib.Path(os.path.abspath(name))
+                if path in self.loaded_paths or path in self._pending:
+                    continue
+                self._add_placeholder(path, in_cloud)
+                load.placeholders.add(path)
+        finally:
+            self.twList.setSortingEnabled(True)
+        self._update_load_bar()
+
+    def _apply_prepared(
+        self, thread: PathLoadThread, load: _PathLoad, batch: list[tuple[int, str, PreparedPathItem | None]]
+    ) -> None:
+        if load.stopped:
+            return
+        load.done += len(batch)
+        if not load.selected:
+            load.results.update((index, prepared) for index, _path, prepared in batch)
+        rejected = {pathlib.Path(os.path.abspath(path)) for _index, path, prepared in batch if prepared is None}
+        self._remove_placeholders(load, rejected)
+        prepared_items = [prepared for _index, _path, prepared in sorted(batch, key=lambda r: r[0]) if prepared]
+        if prepared_items and not self._add_prepared_items(prepared_items, load):
+            self.stop_loading_one(thread, load)
+            return
+        self._select_first_ready(load)
+        self._update_load_bar()
+
+    def stop_loading_one(self, thread: PathLoadThread, load: _PathLoad) -> None:
+        load.stopped = True
+        if thread in self.path_load_threads:
+            thread.requestInterruption()
+        self._remove_placeholders(load, set(load.placeholders))
+        self._update_load_bar()
+
+    def _end_load(self, thread: PathLoadThread, load: _PathLoad) -> None:
+        self._loads.pop(thread, None)
+        self._remove_placeholders(load, set(load.placeholders))
+        self._update_load_bar()
+        if not load.added and not load.stopped and not load.failed:
+            OptionalMessageDialog.information(self, "File/Folder Open", "No readable comic archives were found.")
+
+    def _update_load_bar(self) -> None:
+        loads = [load for load in self._loads.values() if not load.stopped]
+        if not loads:
+            self.loadBar.hide()
+            return
+        total = sum(load.total for load in loads)
+        done = sum(load.done for load in loads)
+        cloud = sum(1 for item in self._pending.values() if item.data(PENDING_ROLE) == "cloud")
+        text = f"Reading {done:,} of {total:,} files" if total else "Finding comics…"
+        if cloud:
+            text += f" · {cloud:,} still in the cloud"
+        self.loadLabel.set_full_text(text)
+        self.loadProgress.setRange(0, max(total, 0))
+        self.loadProgress.setValue(done)
+        self.loadBar.show()
+
+    def _add_placeholder(self, path: pathlib.Path, in_cloud: bool) -> None:
+        row = self.twList.rowCount()
+        self.twList.insertRow(row)
+        items = self._insert_row_items(row)
+        for item in items:
+            item.setFlags(QtCore.Qt.ItemFlag.NoItemFlags)
+        name_item = items[FileSelectionList.fileColNum]
+        name_item.setText(path.name)
+        name_item.setData(PATH_ROLE, str(path))
+        name_item.setData(PENDING_ROLE, "cloud" if in_cloud else "reading")
+        name_item.setToolTip(f"{path.name}\nDownloading from the cloud…" if in_cloud else f"{path.name}\nReading…")
+        items[FileSelectionList.folderColNum].setText(str(path.parent))
+        self._pending[path] = name_item
+
+    def _remove_placeholders(self, load: _PathLoad, paths: set[pathlib.Path]) -> None:
+        """Drop the rows of files that turned out not to be comics, or weren't read before a Stop."""
+        rows = []
+        for path in paths & load.placeholders:
+            load.placeholders.discard(path)
+            item = self._pending.pop(path, None)
+            if item is not None and item.tableWidget() is self.twList:
+                rows.append(item.row())
+        if not rows:
+            return
+        self.twList.setSortingEnabled(False)
+        try:
+            for row in sorted(rows, reverse=True):
+                self.twList.removeRow(row)
+        finally:
+            self.twList.setSortingEnabled(True)
+
+    def _select_first_ready(self, load: _PathLoad) -> None:
+        """Select the first requested archive once everything before it has been read, unless a file was picked."""
+        while not load.selected and load.next_index in load.results:
+            prepared = load.results.pop(load.next_index)
+            load.next_index += 1
+            if prepared is None:
+                continue
+            row, _archive = self.get_current_list_row(str(prepared.archive.path))
+            if row < 0:
+                continue
+            load.selected = True
+            load.results.clear()
+            self._auto_selecting = True
+            try:
+                self.twList.selectRow(row)
+            finally:
+                self._auto_selecting = False
+
+    def _finish_path_load(self, prepared_items: list[PreparedPathItem]) -> None:
+        """Add archives that have already been read, and select the first."""
+        if self._verifying_draft_transition:
+            self._deferred_path_loads.append(functools.partial(self._finish_path_load, prepared_items))
+            return
+        if not prepared_items:
+            OptionalMessageDialog.information(self, "File/Folder Open", "No readable comic archives were found.")
+            return
+        load = _PathLoad(results=dict(enumerate(prepared_items)))
+        if self._add_prepared_items(prepared_items, load):
+            self._select_first_ready(load)
+
+    def _add_prepared_items(self, prepared_items: list[PreparedPathItem], load: _PathLoad) -> bool:
+        """Put read archives in the list, filling in their placeholder rows. False if the user declined."""
+        if self.twList.rowCount() == 0 and self.dirty_flag:
             with self.defer_path_loads():
                 target = prepared_items[0].archive
                 if self.review_blank_draft is not None:
                     if not self.review_blank_draft(target) or not target.path.exists():
-                        return
+                        return False
                 elif not self.dirty_flag_verification(
                     "Open Archive", "Discard your blank metadata draft and open the archive?"
                 ):
-                    return
+                    return False
 
-        first_added = None
         rar_added_ro = False
         self.twList.setSortingEnabled(False)
         try:
             for prepared in prepared_items:
-                row, ca = self._add_prepared_path_item(prepared)
-                if ca:
-                    if prepared.archive_type == "RAR" and not prepared.writable:
-                        rar_added_ro = True
-                    if first_added is None and row != -1:
-                        first_added = self.twList.item(row, self.fileColNum)
+                placeholder = self._pending.pop(prepared.archive.path, None)
+                load.placeholders.discard(prepared.archive.path)
+                if placeholder is not None and placeholder.tableWidget() is self.twList:
+                    self.loaded_paths.add(prepared.archive.path)
+                    self._fill_row(placeholder.row(), prepared)
+                else:
+                    self._add_prepared_path_item(prepared)
+                load.added += 1
+                if prepared.archive_type == "RAR" and not prepared.writable:
+                    rar_added_ro = True
         finally:
             self.twList.setSortingEnabled(True)
-
-        if first_added is not None:
-            self.twList.selectRow(first_added.row())
-        else:
-            OptionalMessageDialog.information(self, "File/Folder Open", "No readable comic archives were found.")
-            return
 
         if rar_added_ro:
             self.rar_ro_message()
@@ -817,20 +1113,7 @@ class FileSelectionList(QtWidgets.QWidget):
         self.twList.resizeColumnToContents(FileSelectionList.folderColNum)
         if self.twList.columnWidth(FileSelectionList.folderColNum) > 250:
             self.twList.setColumnWidth(FileSelectionList.folderColNum, 250)
-
-    def _path_load_error(self, error: Exception) -> None:
-        OptionalMessageDialog.critical(self, "File/Folder Open", f"Failed to load comic archives: {error}")
-
-    def _path_load_finished(self) -> None:
-        thread = self.sender()
-        if not isinstance(thread, PathLoadThread):
-            return
-        dialog = self.path_load_dialogs.pop(thread, None)
-        if dialog is not None:
-            dialog.close()
-            dialog.deleteLater()
-        self.path_load_threads.discard(thread)
-        thread.deleteLater()
+        return True
 
     def rar_ro_message(self) -> None:
         if self.rar_ro_shown:
@@ -859,8 +1142,8 @@ class FileSelectionList(QtWidgets.QWidget):
             return -1, None  # type: ignore[return-value]
 
         for r in range(self.twList.rowCount()):
-            ca = cast(ComicArchive, self.get_archive_by_row(r))
-            if ca.path == pl:
+            ca = self.get_archive_by_row(r)
+            if ca is not None and ca.path == pl:
                 return r, ca
 
         return -1, None  # type: ignore[return-value]
@@ -890,59 +1173,58 @@ class FileSelectionList(QtWidgets.QWidget):
             self.loaded_paths.add(ca.path)
             row: int = self.twList.rowCount()
             self.twList.insertRow(row)
-
-            filename_item = QtWidgets.QTableWidgetItem()
-            folder_item = QtWidgets.QTableWidgetItem()
-            md_item = QtWidgets.QTableWidgetItem()
-            readonly_item = QtWidgets.QTableWidgetItem()
-            match_item = QtWidgets.QTableWidgetItem()
-            type_item = QtWidgets.QTableWidgetItem()
-
-            item_text = os.path.split(ca.path)[1]
-
-            filename_item.setFlags(QtCore.Qt.ItemFlag.ItemIsSelectable | QtCore.Qt.ItemFlag.ItemIsEnabled)
-            filename_item.setData(QtCore.Qt.ItemDataRole.UserRole, ca)
-            filename_item.setText(item_text)
-            filename_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, item_text)
-            self.twList.setItem(row, FileSelectionList.fileColNum, filename_item)
-
-            item_text = os.path.split(ca.path)[0]
-
-            folder_item.setText(item_text)
-            folder_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, item_text)
-            folder_item.setFlags(QtCore.Qt.ItemFlag.ItemIsSelectable | QtCore.Qt.ItemFlag.ItemIsEnabled)
-            self.twList.setItem(row, FileSelectionList.folderColNum, folder_item)
-
-            item_text = prepared.archive_type
-            type_item.setText(item_text)
-            type_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, item_text)
-            type_item.setFlags(QtCore.Qt.ItemFlag.ItemIsSelectable | QtCore.Qt.ItemFlag.ItemIsEnabled)
-            self.twList.setItem(row, FileSelectionList.typeColNum, type_item)
-
-            md_item.setText(", ".join(prepared.tags))
-            md_item.setFlags(QtCore.Qt.ItemFlag.ItemIsSelectable | QtCore.Qt.ItemFlag.ItemIsEnabled)
-            md_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignHCenter)
-            self.twList.setItem(row, FileSelectionList.MDFlagColNum, md_item)
-
-            if not prepared.writable:
-                readonly_item.setData(QtCore.Qt.ItemDataRole.UserRole, True)
-                readonly_item.setCheckState(QtCore.Qt.CheckState.Checked)
-                readonly_item.setText(" ")
-            else:
-                readonly_item.setData(QtCore.Qt.ItemDataRole.UserRole, False)
-                readonly_item.setCheckState(QtCore.Qt.CheckState.Unchecked)
-                # This is a nbsp it sorts after a space ' '
-                readonly_item.setText("\xa0")
-
-            readonly_item.setFlags(QtCore.Qt.ItemFlag.ItemIsSelectable | QtCore.Qt.ItemFlag.ItemIsEnabled)
-            readonly_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignHCenter)
-            self.twList.setItem(row, FileSelectionList.readonlyColNum, readonly_item)
-
-            match_item.setFlags(QtCore.Qt.ItemFlag.ItemIsSelectable | QtCore.Qt.ItemFlag.ItemIsEnabled)
-            self.twList.setItem(row, FileSelectionList.matchColNum, match_item)
-
+            self._insert_row_items(row)
+            self._fill_row(row, prepared)
             return row, ca
         return -1, None  # type: ignore[return-value]
+
+    def _insert_row_items(self, row: int) -> list[QtWidgets.QTableWidgetItem]:
+        items = [QtWidgets.QTableWidgetItem() for _ in range(self.twList.columnCount())]
+        for column, item in enumerate(items):
+            self.twList.setItem(row, column, item)
+        return items
+
+    def _fill_row(self, row: int, prepared: PreparedPathItem) -> None:
+        """Show a read archive in its row (a new row, or the placeholder it had while being read)."""
+        ca = prepared.archive
+        enabled = QtCore.Qt.ItemFlag.ItemIsSelectable | QtCore.Qt.ItemFlag.ItemIsEnabled
+        items = [self.twList.item(row, column) or QtWidgets.QTableWidgetItem() for column in range(6)]
+        for item in items:
+            item.setFlags(enabled)
+        filename_item = items[FileSelectionList.fileColNum]
+        folder_item = items[FileSelectionList.folderColNum]
+        md_item = items[FileSelectionList.MDFlagColNum]
+        readonly_item = items[FileSelectionList.readonlyColNum]
+        type_item = items[FileSelectionList.typeColNum]
+
+        item_text = os.path.split(ca.path)[1]
+        filename_item.setData(PENDING_ROLE, None)
+        filename_item.setData(PATH_ROLE, str(ca.path))
+        filename_item.setData(QtCore.Qt.ItemDataRole.UserRole, ca)
+        filename_item.setText(item_text)
+        filename_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, item_text)
+
+        item_text = os.path.split(ca.path)[0]
+        folder_item.setText(item_text)
+        folder_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, item_text)
+
+        item_text = prepared.archive_type
+        type_item.setText(item_text)
+        type_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, item_text)
+
+        md_item.setText(", ".join(prepared.tags))
+        md_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignHCenter)
+
+        if not prepared.writable:
+            readonly_item.setData(QtCore.Qt.ItemDataRole.UserRole, True)
+            readonly_item.setCheckState(QtCore.Qt.CheckState.Checked)
+            readonly_item.setText(" ")
+        else:
+            readonly_item.setData(QtCore.Qt.ItemDataRole.UserRole, False)
+            readonly_item.setCheckState(QtCore.Qt.CheckState.Unchecked)
+            # This is a nbsp it sorts after a space ' '
+            readonly_item.setText("\xa0")
+        readonly_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignHCenter)
 
     def update_row(self, row: int) -> None:
         if row >= 0:
@@ -1013,6 +1295,13 @@ class FileSelectionList(QtWidgets.QWidget):
         self, curr: QtWidgets.QTableWidgetItem | None, prev: QtWidgets.QTableWidgetItem | None
     ) -> None:
         if curr is not None:
+            if self.row_pending(curr.row()):
+                return  # still being read; it can't be opened yet
+            if not self._auto_selecting:
+                # Someone picked a file, so a load still in progress shouldn't change the selection.
+                for load in self._loads.values():
+                    load.selected = True
+                    load.results.clear()
             new_idx = curr.row()
             old_idx = -1
             if prev is not None:

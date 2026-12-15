@@ -103,6 +103,7 @@ QWidget#autoTagReview QPushButton[primary="true"]:enabled, QWidget#searchPanel Q
 QWidget#runBar { background: @surface; border-bottom: 1px solid @edge; }
 QLabel#runTitle { color: @ink; font-weight: bold; }
 QLabel#runCount { color: @muted; font-family: monospace; }
+QLabel#runWait { color: @warn; font-weight: bold; }
 QProgressBar#runProgress { background: @wash; border: 0; border-radius: 4px; }
 QProgressBar#runProgress::chunk { background: @ok; border-radius: 4px; }
 QWidget#reviewStatus { background: @wash; border-top: 1px solid @edge; }

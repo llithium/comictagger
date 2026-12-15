@@ -29,6 +29,7 @@ from comictaggerlib.resulttypes import Action, IssueResult, MatchStatus, OnlineM
 from comictaggerlib.searchpanel import BackgroundCall, SearchPanel, issue_caption, query_from_metadata
 from comictaggerlib.workspacestyle import DEFAULT_COLORS, Painter, ThumbnailCache, chip, section_label, set_property
 from comictalker.comictalker import ComicTalker, TalkerError
+from comictalker.talker_utils import format_wait
 
 logger = logging.getLogger(__name__)
 
@@ -799,6 +800,14 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self.btnStop = QtWidgets.QPushButton("Stop")
         self.btnStop.setToolTip("Stop after the archive being identified now")
         self.btnStop.clicked.connect(self._stop)
+        # Shown while the run waits for the metadata source's rate limit, so a pause doesn't look like a hang.
+        self.waitLabel = QtWidgets.QLabel()
+        self.waitLabel.setObjectName("runWait")
+        self.waitLabel.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.waitLabel.hide()
+        self._waitTimer = QtCore.QTimer(self)
+        self._waitTimer.setSingleShot(True)
+        self._waitTimer.timeout.connect(self.waitLabel.hide)
         self.runBar = QtWidgets.QWidget()
         self.runBar.setObjectName("runBar")
         self.runBar.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -808,6 +817,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         run_layout.addWidget(self.runTitle)
         run_layout.addWidget(self.progressLabel)
         run_layout.addWidget(self.progressBar, 1)
+        run_layout.addWidget(self.waitLabel)
         run_layout.addWidget(self.btnLog)
         run_layout.addWidget(self.btnStop)
         self.runBar.hide()
@@ -901,6 +911,20 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self.progressLabel.setText(f"{done} / {total}")
         self.progressLabel.setToolTip(f"Identifying {name}" if name else "")
 
+    def show_rate_limit(self, full_time: float, sleep_time: float) -> None:
+        """Count down a rate-limit wait in the run bar while Auto-Tag is running."""
+        if not self.running or full_time < 1:
+            return
+        source = self.talker.name if self.talker is not None else "the metadata source"
+        self.waitLabel.setText(f"Waiting {format_wait(full_time)} for {source}'s rate limit")
+        self.waitLabel.setToolTip(
+            "Requests are paused so the metadata source doesn't block them. The run carries on by itself; "
+            "Stop works during the wait."
+        )
+        self.waitLabel.show()
+        # Updates come about once a second; hide the label once they stop.
+        self._waitTimer.start(int(min(sleep_time, full_time) * 1000) + 1500)
+
     def add_result(self, result: Result) -> None:
         """Show one archive's outcome as soon as the run has it, without disturbing what's being reviewed."""
         archive = next((a for a in self._run_archives if a.path == result.original_path), None)
@@ -929,6 +953,8 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
     def finish_run(self) -> None:
         self.running = False
         self.runBar.hide()
+        self._waitTimer.stop()
+        self.waitLabel.hide()
         for archive in self._run_archives:
             if self.item_for(archive) is None:
                 item = skipped_item(archive)

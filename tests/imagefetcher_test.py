@@ -19,7 +19,7 @@ def test_blocking_fetch_caches_verified_image(tmp_path, monkeypatch):
     png = image_bytes("red")
     response = Mock(content=png)
     get = Mock(return_value=response)
-    monkeypatch.setattr(imagefetcher.requests, "get", get)
+    monkeypatch.setattr(imagefetcher._session, "get", get)
     fetcher = imagefetcher.ImageFetcher(tmp_path)
 
     assert fetcher.fetch("https://example.com/cover.png") == png
@@ -33,7 +33,7 @@ def test_corrupt_cache_does_not_prevent_fetching_a_cover(tmp_path, monkeypatch):
     original_data = b"not a SQLite database"
     db_path.write_bytes(original_data)
     png = image_bytes("red")
-    monkeypatch.setattr(imagefetcher.requests, "get", Mock(return_value=Mock(content=png)))
+    monkeypatch.setattr(imagefetcher._session, "get", Mock(return_value=Mock(content=png)))
 
     fetcher = imagefetcher.ImageFetcher(tmp_path)
 
