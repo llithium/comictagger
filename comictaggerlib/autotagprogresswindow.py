@@ -31,6 +31,7 @@ from comictaggerlib.resulttypes import Action, OnlineMatchResults, Result, Statu
 from comictaggerlib.tag import identify_comic
 from comictaggerlib.ui import qtutils, ui_path
 from comictalker.comictalker import ComicTalker, RLCallBack
+from comictalker.talker_utils import format_wait
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ class AutoTagThread(QtCore.QThread):  # TODO: re-check thread semantics. Specifi
         self.talker = talker
         # Archives the user saved by hand while the run was going; the run leaves them alone.
         self.skip_paths: set[pathlib.Path] = set()
+        self._rate_limit_left = 0.0
 
     def log_output(self, text: str) -> None:
         self.check_canceled()
@@ -90,9 +92,11 @@ class AutoTagThread(QtCore.QThread):  # TODO: re-check thread semantics. Specifi
             self.autoTagComplete.emit(match_results, archives_to_remove)
 
     def on_rate_limit(self, full_time: float, sleep_time: float) -> None:
-        self.log_output(
-            f"Rate limit reached: {full_time:.0f}s until next request. Waiting {sleep_time:.0f}s for ratelimit"
-        )
+        # Called about once a second while a wait lasts, so Stop works mid-wait; log only when a wait starts.
+        self.check_canceled()
+        if full_time > self._rate_limit_left + 1:
+            self.log_output(f"Waiting {format_wait(full_time)} for {self.talker.name}'s rate limit\n")
+        self._rate_limit_left = max(0.0, full_time - sleep_time)
         self.ratelimit.emit(full_time, sleep_time)
 
     def identify_and_tag_single_archive(self, ca: ComicArchive, progress: int) -> Result:
@@ -124,7 +128,7 @@ class AutoTagThread(QtCore.QThread):  # TODO: re-check thread semantics. Specifi
             self.config,
             self.talker,
             self.log_output,
-            on_rate_limit=RLCallBack(self.on_rate_limit, 60),
+            on_rate_limit=RLCallBack(self.on_rate_limit, 1),
             on_progress=on_progress,
             query_md=query_md,
             series_override=self.series_override,

@@ -26,6 +26,7 @@ import platform
 import queue
 import sys
 import threading
+import time
 import traceback
 import webbrowser
 from collections.abc import Sequence
@@ -72,8 +73,13 @@ from comictaggerlib.ui.pyqttoast import Toast, ToastPreset
 from comictaggerlib.ui.qtutils import center_window_on_parent, enable_widget
 from comictaggerlib.versionchecker import VersionChecker
 from comictalker.comictalker import ComicTalker, RLCallBack, TalkerError
+from comictalker.talker_utils import format_wait
 
 logger = logging.getLogger(__name__)
+
+# Rate-limit waits at least this long (seconds) get a system notification, at most once per RATE_LIMIT_TOAST_GAP.
+LONG_RATE_LIMIT_WAIT = 30
+RATE_LIMIT_TOAST_GAP = 5 * 60
 
 
 class IssueLookup(threading.Thread):
@@ -93,7 +99,7 @@ class IssueLookup(threading.Thread):
                 issue_id=self.issue_id,
                 series_id=self.series_id,
                 issue_number=self.issue_number,
-                on_rate_limit=RLCallBack(lambda full, delay: self.messages.put((full, delay)), 60),
+                on_rate_limit=RLCallBack(lambda full, delay: self.messages.put((full, delay)), 5),
             )
             if not isinstance(metadata, GenericMetadata):
                 raise ValueError("The metadata source returned an invalid issue.")
@@ -108,6 +114,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
     appName = "ComicTagger"
     version = ctversion.version
     ratelimit = QtCore.pyqtSignal(float, float)
+    versionChecked = QtCore.pyqtSignal(object)  # (version, name) of the latest release
 
     def __init__(
         self,
@@ -221,6 +228,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
 
         self.configure_workspace()
 
+        self._last_rate_limit_toast = -float(RATE_LIMIT_TOAST_GAP)
         try:
             self.qicon = QtGui.QIcon(str(graphics_path / "app.png"))
             self.setWindowIcon(self.qicon)
@@ -321,6 +329,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
         self.page_list_editor.set_blur(self.config[0].General__blur)
 
         self.ratelimit.connect(self.on_ratelimit)
+        self.versionChecked.connect(self.version_check_complete)
 
         def _sync_blur(*args: Any) -> None:
             self.config[0].General__blur = self.page_list_editor.blur
@@ -1540,11 +1549,26 @@ class TaggerWindow(QtWidgets.QMainWindow):
         self.set_dirty_flag()
 
     def on_ratelimit(self, full_time: float, sleep_time: float) -> None:
-        self._toast(
-            "Rate Limit Hit!",
-            f"Rate limit reached: {full_time:.0f}s until next request. Waiting {sleep_time:.0f}s for ratelimit",
-            abs(int(sleep_time * 1000) + 200),
+        """Show a wait for the metadata source's rate limit.
+
+        Short waits are routine pacing between requests, so they only show in the status line (and the
+        Auto-Tag run bar). A system notification is shown for long waits, at most once every few minutes,
+        since this is called about once a second while a wait lasts.
+        """
+        wait = format_wait(full_time)
+        source = self.current_talker().name
+        self.statusBar().showMessage(
+            f"Waiting {wait} for {source}'s rate limit…", int(min(sleep_time, full_time) * 1000) + 1500
         )
+        self.autoTagReview.show_rate_limit(full_time, sleep_time)
+        now = time.monotonic()
+        if full_time >= LONG_RATE_LIMIT_WAIT and now - self._last_rate_limit_toast >= RATE_LIMIT_TOAST_GAP:
+            self._last_rate_limit_toast = now
+            self._toast(
+                "Rate limit reached",
+                f"{source} asked ComicTagger to slow down. Waiting {wait}, then carrying on by itself.",
+                8000,
+            )
 
     def _toast(self, title: str, text: str, duration: int) -> None:
         # QT doesn't initialize QSystemTrayIcon until you call show. on_ratelimit calls .show, .showMessage, and then .hide so that a tray item is not persistent.
@@ -2750,8 +2774,16 @@ class TaggerWindow(QtWidgets.QMainWindow):
             self.leGtin.setStyleSheet("background-color: salmon;")
 
     def check_latest_version_online(self) -> None:
-        version_checker = VersionChecker()
-        self.version_check_complete(version_checker.get_latest_version())
+        """Ask GitHub for the latest release without holding up startup (the request can take seconds)."""
+
+        def check() -> None:
+            latest = VersionChecker().get_latest_version()
+            try:
+                self.versionChecked.emit(latest)
+            except RuntimeError:
+                pass  # the window closed first
+
+        threading.Thread(target=check, name="version-check", daemon=True).start()
 
     def version_check_complete(self, new_version: tuple[str, str]) -> None:
         if not new_version[0]:

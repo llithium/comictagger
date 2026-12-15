@@ -22,8 +22,10 @@ import json
 import logging
 import pathlib
 import re
+import threading
 import time
 from collections.abc import Callable
+from email.utils import parsedate_to_datetime
 from functools import cached_property
 from typing import Any, Generic, TypeVar
 from urllib.parse import parse_qsl, urlencode, urljoin
@@ -43,6 +45,16 @@ from comictalker.vendor.pyrate_limiter import Limiter, RequestRate
 logger = logging.getLogger(__name__)
 
 TWITTER_TOO_MANY_REQUESTS = 420
+# Comic Vine answers "Rate limit exceeded.  Slow down cowboy." with this status, sometimes in an HTTP 200.
+CV_RATE_LIMIT_STATUS = 107
+# Seconds to wait each time Comic Vine says the limit was hit. Its limit is counted per hour, so a few quick
+# retries rarely help: back off, and give up only after nearly an hour, when the hourly window has turned over.
+# Until then a long Auto-Tag run simply pauses instead of failing file after file.
+RATE_LIMIT_BACKOFF = (15, 30, 60, 120, 300, 600, 900, 1200)
+# A Retry-After longer than this is not believed.
+MAX_RETRY_AFTER = 60 * 60
+# Timeouts and server errors are retried this many times, with short growing pauses between tries.
+MAX_ATTEMPTS = 4
 
 
 class CVTypeID(StrEnum):
@@ -187,6 +199,11 @@ class ComicVineTalker(ComicTalker):
         self.use_series_start_as_volume: bool = False
         self.total_requests_made: dict[str, int] = utils.DefaultDict(default=lambda x: 0)
         self.custom_url_parameters: dict[str, str] = {}
+        # Keeps connections to Comic Vine open between requests, saving a TLS handshake on each one.
+        self._http = requests.Session()
+        # When Comic Vine says the limit was hit, every request (from any thread) waits until this time.
+        self._blocked_until = 0.0
+        self._blocked_lock = threading.Lock()
 
     def _log_total_requests(self) -> None:
         logger.debug("Total requests made to cv: %s", dict(self.total_requests_made))
@@ -234,7 +251,7 @@ class ComicVineTalker(ComicTalker):
         return settings
 
     def _request(self, url: str, params: dict[str, Any], *, api_key: str, timeout: int) -> requests.Response:
-        return requests.get(
+        return self._http.get(
             url,
             params={**params, "api_key": api_key, "format": "json"},
             headers={"user-agent": "comictagger/" + self.version},
@@ -559,40 +576,70 @@ class ComicVineTalker(ComicTalker):
         logged_params = {key: value for key, value in final_params.items() if key != "api_key"}
         ratelimit_key = self._get_ratelimit_key(url)
 
-        for attempt in range(1, 5):
+        failures = 0
+        limited = 0
+        while True:
+            self._wait_for_server_limit(on_rate_limit)
+            response: requests.Response | None = None
+            timeout_error: requests.Timeout | None = None
             with self.limiter.ratelimit(ratelimit_key, delay=True, on_rate_limit=on_rate_limit):
                 logger.debug("Requesting: %s?%s", url, urlencode(logged_params))
                 self.total_requests_made[ratelimit_key] += 1
                 try:
                     response = self._request(url, final_params, api_key=self.api_key, timeout=60)
                 except requests.Timeout as e:
-                    if attempt == 4:
-                        raise TalkerNetworkError(self.name, 4) from e
-                    continue
+                    timeout_error = e
                 except requests.RequestException as e:
                     raise TalkerNetworkError(self.name, 0, str(e)) from e
 
+            if response is None:
+                failures += 1
+                if failures >= MAX_ATTEMPTS:
+                    raise TalkerNetworkError(self.name, 4) from timeout_error
+                logger.info("%s timed out. Try #%d", self.name, failures)
+                time.sleep(self._retry_pause(failures))
+                continue
+
+            payload: Any = None
             if response.status_code == 200:
                 try:
-                    return response.json()
+                    payload = response.json()
                 except ValueError as e:
                     raise TalkerDataError(self.name, 2, "ComicVine did not provide json") from e
-            if response.status_code in (requests.codes.TOO_MANY_REQUESTS, TWITTER_TOO_MANY_REQUESTS):
-                if attempt == 4:
+                if not self._is_rate_limit_payload(payload):
+                    return payload
+
+            if payload is not None or response.status_code in (
+                requests.codes.TOO_MANY_REQUESTS,
+                TWITTER_TOO_MANY_REQUESTS,
+            ):
+                if limited >= len(RATE_LIMIT_BACKOFF):
                     raise TalkerNetworkError(
                         self.name,
                         3,
-                        "Rate Limit Error: Check your current API usage limit at https://comicvine.gamespot.com/api/",
+                        "Comic Vine is still refusing requests after waiting nearly an hour. "
+                        "Check your current API usage at https://comicvine.gamespot.com/api/",
                     )
-                logger.info("%s rate limit encountered. Waiting for 10 seconds", self.name)
+                wait = self._retry_after(response) or RATE_LIMIT_BACKOFF[limited]
+                limited += 1
+                logger.warning(
+                    "%s rate limit hit (%s). Waiting %d seconds before trying again", self.name, ratelimit_key, wait
+                )
                 self._log_total_requests()
-                self._wait_for_rate_limit(on_rate_limit)
-            elif response.status_code in (
+                self._block_until(time.monotonic() + wait)
+                continue
+
+            if response.status_code in (
                 requests.codes.SERVER_ERROR,
                 requests.codes.BAD_GATEWAY,
                 requests.codes.UNAVAILABLE,
+                requests.codes.GATEWAY_TIMEOUT,
             ):
-                logger.debug("Try #%d: %d", attempt, response.status_code)
+                failures += 1
+                logger.debug("Try #%d: %d", failures, response.status_code)
+                if failures >= MAX_ATTEMPTS:
+                    break
+                time.sleep(self._retry_pause(failures))
             else:
                 logger.error("Unknown status code: %d, %s", response.status_code, response.content)
                 break
@@ -600,15 +647,42 @@ class ComicVineTalker(ComicTalker):
         raise TalkerNetworkError(self.name, 5, "Unknown error occurred")
 
     @staticmethod
-    def _wait_for_rate_limit(on_rate_limit: RLCallBack | None) -> None:
-        remaining = 10.0
-        interval = on_rate_limit.interval if on_rate_limit and on_rate_limit.interval > 0 else remaining
-        while remaining > 0:
+    def _retry_pause(failures: int) -> float:
+        return float(min(2**failures, 10))
+
+    @staticmethod
+    def _is_rate_limit_payload(payload: Any) -> bool:
+        return isinstance(payload, dict) and payload.get("status_code") == CV_RATE_LIMIT_STATUS
+
+    @staticmethod
+    def _retry_after(response: requests.Response) -> float:
+        """Seconds the server asked us to wait, or 0 when it didn't say."""
+        value = (response.headers.get("Retry-After") or "").strip()
+        if not value:
+            return 0.0
+        try:
+            seconds = float(value)
+        except ValueError:
+            try:
+                when = parsedate_to_datetime(value)
+            except (TypeError, ValueError):
+                return 0.0
+            seconds = when.timestamp() - time.time()
+        return max(0.0, min(seconds, MAX_RETRY_AFTER))
+
+    def _block_until(self, deadline: float) -> None:
+        with self._blocked_lock:
+            self._blocked_until = max(self._blocked_until, deadline)
+
+    def _wait_for_server_limit(self, on_rate_limit: RLCallBack | None) -> None:
+        """Hold every request back while Comic Vine has told us to slow down."""
+        while (remaining := self._blocked_until - time.monotonic()) > 0:
+            interval = on_rate_limit.interval if on_rate_limit and on_rate_limit.interval > 0 else remaining
             delay = min(remaining, interval)
             if on_rate_limit:
+                # The callback may raise to cancel the wait (e.g. Auto-Tag's Stop button).
                 on_rate_limit.callback(remaining, delay)
             time.sleep(delay)
-            remaining -= delay
 
     def _get_ratelimit_key(self, url: str) -> str:
         if self.api_key == self.default_api_key:

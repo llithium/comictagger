@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import threading
 from unittest.mock import Mock
 
 import pytest
@@ -346,3 +347,36 @@ def test_cancellation_after_cover_download_propagates(identifier, cbz, monkeypat
     identifier.progress_callback = cancel_after_download
     with pytest.raises(comictaggerlib.issueidentifier.IssueIdentifierCancelled):
         identifier.identify(cbz, cbz.read_tags("cr"))
+
+
+def test_candidate_covers_download_side_by_side(identifier, cbz, monkeypatch):
+    cover_bytes = cbz.get_page(0)
+    lock = threading.Lock()
+    in_flight = 0
+    most = 0
+    both_started = threading.Barrier(3, timeout=5)
+
+    def fetch(_self, url):
+        nonlocal in_flight, most
+        with lock:
+            in_flight += 1
+            most = max(most, in_flight)
+        try:
+            both_started.wait()  # only returns once three downloads are running at the same time
+        finally:
+            with lock:
+                in_flight -= 1
+        return cover_bytes
+
+    monkeypatch.setattr(comictaggerlib.issueidentifier.ImageFetcher, "fetch", fetch)
+    candidates = [
+        candidate(str(n), comicapi.genericmetadata.ImageHash(Hash=0, Kind="", URL=f"https://example.com/{n}.jpg"))
+        for n in range(3)
+    ]
+    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms: candidates)
+
+    result, matches = identifier.identify(cbz, cbz.read_tags("cr"))
+
+    assert most == 3
+    assert result == comictaggerlib.issueidentifier.Result.multiple_good_matches
+    assert sorted(match.md.issue_id for match in matches) == ["0", "1", "2"]

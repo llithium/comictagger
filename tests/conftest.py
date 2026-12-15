@@ -121,8 +121,9 @@ def cv_requests_get(monkeypatch, cbz, comic_cache) -> unittest.mock.Mock:
 
     m_get = unittest.mock.Mock(side_effect=mock_get)
 
-    # apply the monkeypatch for requests.get to mock_get
+    # apply the monkeypatch for requests.get (and sessions' get) to mock_get
     monkeypatch.setattr(requests, "get", m_get)
+    monkeypatch.setattr(requests.Session, "get", lambda _session, *args, **kwargs: m_get(*args, **kwargs))
     return m_get
 
 

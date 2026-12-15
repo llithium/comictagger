@@ -37,6 +37,11 @@ USER_AGENT = "comictagger image fetcher/" + ctversion.version
 class ImageFetcherException(Exception): ...
 
 
+# One session for all cover downloads, so each one reuses an open connection instead of a new TLS handshake.
+_session = requests.Session()
+_session.mount("https://", requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=8))
+
+
 class ImageFetcher:
     def __init__(self, cache_folder: pathlib.Path) -> None:
         self.db_file = cache_folder / "image_url_cache.db"
@@ -57,7 +62,7 @@ class ImageFetcher:
         if cached := self.get_image_from_cache(url):
             return cached
         try:
-            response = requests.get(url, headers={"user-agent": USER_AGENT}, timeout=60)
+            response = _session.get(url, headers={"user-agent": USER_AGENT}, timeout=60)
             response.raise_for_status()
         except requests.RequestException as e:
             raise ImageFetcherException(f"Could not fetch {url}") from e

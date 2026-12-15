@@ -86,3 +86,15 @@ def cleanup_html(string: str | None, remove_html_tables: bool = False) -> str:
         string = string.replace("*List of covers and their creators:*", "")
     string = re.sub(r"<[^<]*?>", "", string)
     return html.unescape(string).replace("\xa0", " ").strip()
+
+
+def format_wait(seconds: float) -> str:
+    """A rate-limit wait for people: "45s", "2m 05s" or "1h 02m"."""
+    total = max(0, round(seconds))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    if minutes:
+        return f"{minutes}m {secs:02d}s"
+    return f"{secs}s"

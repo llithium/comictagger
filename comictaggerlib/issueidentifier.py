@@ -21,7 +21,8 @@ import functools
 import io
 import logging
 import pathlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
 from enum import Enum, auto
 from operator import attrgetter
 from typing import Any, Literal, TypedDict
@@ -49,6 +50,14 @@ class SearchKeys(TypedDict):
 
 
 CoverHashKind = Literal["ahash", "phash"]
+
+# Candidate covers are downloaded this many at a time, instead of one after another.
+COVER_FETCH_WORKERS = 4
+
+
+def _covers_to_fetch(covers: Iterable[ImageHash | None]) -> list[str]:
+    """URLs of covers that have to be downloaded and hashed (the source didn't send a hash)."""
+    return [cover.URL for cover in covers if cover is not None and cover.URL and cover.Kind not in ("phash", "ahash")]
 
 
 class IssueIdentifierNetworkError(Exception): ...
@@ -588,6 +597,21 @@ class IssueIdentifier:
         local: dict[CoverHashKind, list[tuple[str, int]]] = {}
         remote: dict[tuple[str, CoverHashKind], int | None] = {}
         fetcher: ImageFetcher | None = None
+        downloads: dict[str, Future[bytes]] = {}
+        pool: ThreadPoolExecutor | None = None
+
+        def prefetch(urls: list[str]) -> None:
+            """Start downloading the covers about to be compared, a few at a time."""
+            nonlocal fetcher, pool
+            urls = [url for url in dict.fromkeys(urls) if url not in downloads]
+            if len(urls) < 2:
+                return
+            if fetcher is None:
+                fetcher = ImageFetcher(self.config.cache_dir)
+            if pool is None:
+                pool = ThreadPoolExecutor(COVER_FETCH_WORKERS, thread_name_prefix="cover-fetch")
+            for url in urls:
+                downloads[url] = pool.submit(fetcher.fetch, url)
 
         def local_hashes(kind: CoverHashKind) -> list[tuple[str, int]]:
             hashes = local.setdefault(kind, [])
@@ -602,7 +626,7 @@ class IssueIdentifier:
                 if fetcher is None:
                     fetcher = ImageFetcher(self.config.cache_dir)
                 try:
-                    data = fetcher.fetch(url)
+                    data = downloads[url].result() if url in downloads else fetcher.fetch(url)
                 except ImageFetcherException as e:
                     self._user_canceled()
                     self.log_msg(f"Network issue while fetching cover image from {self.talker.name}.")
@@ -612,6 +636,22 @@ class IssueIdentifier:
                 remote[key] = self.calculate_hash(data, kind=kind) if data else None
             return remote[key]
 
+        try:
+            prefetch(_covers_to_fetch(issue._cover_image for _series, issue in issues))
+            return self._match_cover_results(images, extra_images, issues, local_hashes, remote_hash, prefetch)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
+
+    def _match_cover_results(
+        self,
+        images: list[tuple[str, Image.Image]],
+        extra_images: Callable[[], list[tuple[str, Image.Image]]],
+        issues: list[tuple[ComicSeries, GenericMetadata]],
+        local_hashes: Callable[[CoverHashKind], list[tuple[str, int]]],
+        remote_hash: Callable[[str, CoverHashKind, int], int | None],
+        prefetch: Callable[[list[str]], None],
+    ) -> tuple[list[IssueResult], list[IssueResult]]:
         matches = self._match_covers(issues, local_hashes, remote_hash)
         if not matches:
             self.log_msg(":-( no matches!")
@@ -621,6 +661,11 @@ class IssueIdentifier:
         if matches[0].distance >= self.min_score_thresh:
             self.log_msg("Very weak scores for the cover. Analyzing alternate pages and covers...")
             images.extend(extra_images())
+            prefetch(
+                _covers_to_fetch(
+                    cover for _series, issue in issues for cover in (issue._cover_image, *issue._alternate_images)
+                )
+            )
             try:
                 alternate_matches = [
                     match

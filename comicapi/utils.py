@@ -414,13 +414,29 @@ def get_recursive_filelist(pathlist: list[str]) -> list[str]:
     filelist: list[str] = []
     for p in pathlist:
         if os.path.isdir(p):
-            for root, _, files in os.walk(p):
-                for f in files:
+            # Sorted, so folders are read (and their first comic opened) in a predictable order.
+            for root, dirs, files in os.walk(p):
+                dirs.sort()
+                for f in sorted(files):
                     filelist.append(os.path.join(root, f))
         elif os.path.exists(p):
             filelist.append(p)
 
     return filelist
+
+
+# macOS marks files whose contents are still in iCloud (or another File Provider) with this st_flags bit.
+# Listing or stat-ing them is instant; reading them makes macOS download the whole file first.
+SF_DATALESS = 0x40000000
+
+
+def is_cloud_placeholder(path: str | pathlib.Path) -> bool:
+    """True when a file's contents haven't been downloaded from the cloud yet (macOS "Optimize Storage")."""
+    try:
+        flags = getattr(os.stat(path), "st_flags", 0)
+    except OSError:
+        return False
+    return bool(flags & SF_DATALESS)
 
 
 def add_to_path(dirname: str) -> None:

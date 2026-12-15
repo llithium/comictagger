@@ -354,8 +354,8 @@ def test_cancelling_load_during_final_archive_probe(monkeypatch, tmp_comic, conf
     qtbot.addWidget(file_list)
     file_list.add_path_list([str(tmp_comic.path)], recursive=False)
     qtbot.waitUntil(probe_started.is_set)
-    (dialog,) = file_list.path_load_dialogs.values()
-    dialog.canceled.emit()
+    assert not file_list.loadBar.isHidden()
+    file_list.loadStop.click()
     release_probe.set()
     qtbot.waitUntil(lambda: not file_list.path_load_threads)
 

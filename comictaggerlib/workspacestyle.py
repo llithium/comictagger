@@ -96,6 +96,8 @@ class Painter:
 
     def __init__(self, owner: HasColors) -> None:
         self.owner = owner
+        # Covers scaled to the size they're drawn at, so scrolling doesn't rescale every visible cover each frame.
+        self._scaled: dict[tuple[int, int, int], QtGui.QPixmap] = {}
 
     def color(self, name: str) -> QtGui.QColor:
         return QtGui.QColor(self.owner.colors.get(name, DEFAULT_COLORS.get(name, "#808080")))
@@ -138,11 +140,16 @@ class Painter:
 
     def thumbnail(self, painter: QtGui.QPainter, rect: QtCore.QRect, pixmap: QtGui.QPixmap | None) -> None:
         if pixmap is not None and not pixmap.isNull():
-            scaled = pixmap.scaled(
-                rect.size(),
-                QtCore.Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                QtCore.Qt.TransformationMode.SmoothTransformation,
-            )
+            key = (pixmap.cacheKey(), rect.width(), rect.height())
+            scaled = self._scaled.get(key)
+            if scaled is None:
+                if len(self._scaled) >= 600:
+                    self._scaled.clear()
+                scaled = self._scaled[key] = pixmap.scaled(
+                    rect.size(),
+                    QtCore.Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    QtCore.Qt.TransformationMode.SmoothTransformation,
+                )
             painter.save()
             painter.setClipRect(rect)
             painter.drawPixmap(rect.topLeft(), scaled)
@@ -188,6 +195,7 @@ class ThumbnailCache(QtCore.QObject):
         self.height = height
         self._pixmaps: dict[str, QtGui.QPixmap] = {}
         self._pending: set[str] = set()
+        self._priority = 0
         self._pool = QtCore.QThreadPool(self)
         self._pool.setMaxThreadCount(1)
         self._signals = _ThumbnailSignals(self)
@@ -199,7 +207,9 @@ class ThumbnailCache(QtCore.QObject):
             return self._pixmaps[key]
         if key not in self._pending:
             self._pending.add(key)
-            self._pool.start(_ThumbnailJob(path, self.height, self._signals))
+            # Newest requests first: after a fast scroll, the covers now on screen load before the ones scrolled past.
+            self._priority += 1
+            self._pool.start(_ThumbnailJob(path, self.height, self._signals), self._priority)
         return None
 
     def forget(self, path: pathlib.Path) -> None:
