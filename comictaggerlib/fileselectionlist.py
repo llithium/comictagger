@@ -66,7 +66,7 @@ def prepare_path_item(path: str, nocover_path: str, preferred_hash: str) -> Prep
     )
 
 
-# Archives are read a few at a time, so files macOS still has to fetch from iCloud download side by side.
+# Archives are read a few at a time, so files still in the cloud download side by side.
 LOAD_WORKERS = 6
 # How often (seconds) archives that have been read are handed to the list while a folder loads.
 LOAD_BATCH_INTERVAL = 0.15
@@ -87,7 +87,7 @@ class PathLoadThread(QtCore.QThread):
     """Finds the files under the opened paths, then reads them a few at a time.
 
     ``found`` comes first, as soon as the folders have been listed, with the files that look like comics by
-    their extension, so the list can show them before they're read (or downloaded from iCloud). ``prepared``
+    their extension, so the list can show them before they're read (or downloaded from the cloud). ``prepared``
     then hands over batches of ``(index, path, PreparedPathItem | None)`` as files are read, in the order they
     finish; ``None`` means the file isn't a comic archive.
     """
@@ -577,7 +577,7 @@ class FileSelectionList(QtWidgets.QWidget):
         chips: list[tuple[str, str]] = []
         pending = self.row_pending(row)
         if pending:
-            return [("In iCloud" if pending == "cloud" else "Reading…", "muted")]
+            return [("In cloud" if pending == "cloud" else "Reading…", "muted")]
         if self.dirty_flag and row == self.twList.currentRow():
             chips.append(("Unsaved", "acc"))
         readonly = self.twList.item(row, self.readonlyColNum)
@@ -1006,7 +1006,7 @@ class FileSelectionList(QtWidgets.QWidget):
         cloud = sum(1 for item in self._pending.values() if item.data(PENDING_ROLE) == "cloud")
         text = f"Reading {done:,} of {total:,} files" if total else "Finding comics…"
         if cloud:
-            text += f" · {cloud:,} still in iCloud"
+            text += f" · {cloud:,} still in the cloud"
         self.loadLabel.set_full_text(text)
         self.loadProgress.setRange(0, max(total, 0))
         self.loadProgress.setValue(done)
@@ -1022,7 +1022,7 @@ class FileSelectionList(QtWidgets.QWidget):
         name_item.setText(path.name)
         name_item.setData(PATH_ROLE, str(path))
         name_item.setData(PENDING_ROLE, "cloud" if in_cloud else "reading")
-        name_item.setToolTip(f"{path.name}\nDownloading from iCloud…" if in_cloud else f"{path.name}\nReading…")
+        name_item.setToolTip(f"{path.name}\nDownloading from the cloud…" if in_cloud else f"{path.name}\nReading…")
         items[FileSelectionList.folderColNum].setText(str(path.parent))
         self._pending[path] = name_item
 

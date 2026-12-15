@@ -1,4 +1,4 @@
-"""Opening folders whose files are still in iCloud: list them first, read (download) them in the background."""
+"""Opening folders whose files are still in the cloud: list them first, read (download) them in the background."""
 
 from __future__ import annotations
 
@@ -79,10 +79,10 @@ def test_cloud_files_are_listed_before_they_download(tmp_path, file_list, monkey
 
     qtbot.waitUntil(lambda: file_list.twList.rowCount() == 3)
     assert pending_names(file_list) == ["a.cbz", "b.cbz", "c.cbz"]
-    assert file_list.statuses(0) == [("In iCloud", "muted")]
+    assert file_list.statuses(0) == [("In cloud", "muted")]
     assert file_list.card_text(0)[0].endswith(".cbz")
     assert not file_list.loadBar.isHidden()
-    assert "3 still in iCloud" in file_list.loadLabel.full_text
+    assert "3 still in the cloud" in file_list.loadLabel.full_text
     # Rows still downloading can't be selected or opened.
     file_list.select_all()
     assert file_list.get_selected_archive_list() == []
@@ -100,7 +100,7 @@ def test_cloud_files_are_listed_before_they_download(tmp_path, file_list, monkey
     assert pending_names(file_list) == []
     assert sorted(p.name for p in file_list.loaded_paths) == ["a.cbz", "b.cbz", "c.cbz"]
     assert file_list.get_current_archive().path == paths[0]
-    assert file_list.statuses(0)[-1] != ("In iCloud", "muted")
+    assert file_list.statuses(0)[-1] != ("In cloud", "muted")
 
 
 def test_files_that_are_not_comics_drop_out_after_reading(tmp_path, file_list, qtbot):

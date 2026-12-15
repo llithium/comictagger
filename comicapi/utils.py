@@ -425,7 +425,7 @@ def get_recursive_filelist(pathlist: list[str]) -> list[str]:
     return filelist
 
 
-# macOS marks files whose contents are still in iCloud (or another File Provider) with this st_flags bit.
+# macOS marks files whose contents are still in the cloud (iCloud, Dropbox, OneDrive and other File Providers) with this st_flags bit.
 # Listing or stat-ing them is instant; reading them makes macOS download the whole file first.
 SF_DATALESS = 0x40000000
 
