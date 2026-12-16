@@ -30,13 +30,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The newest Python runs on macOS, which also builds the app. The oldest supported Python runs on
-        # Linux: macOS runners are scarce, and two macOS jobs often sat queued until GitHub cancelled them.
-        include:
-          - os: macos-15
-            python-version: '3.14'
-          - os: ubuntu-latest
-            python-version: '3.10'
+        # macOS runners are scarce and jobs often sit queued until GitHub cancels them, so pull requests are
+        # tested on Linux only (oldest and newest Python). Pushes to main, tags and manual runs also build the
+        # macOS app with the newest Python.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os": "ubuntu-latest", "python-version": "3.10"}, {"os": "ubuntu-latest", "python-version": "3.14"}]'
+          || '[{"os": "macos-15", "python-version": "3.14"}, {"os": "ubuntu-latest", "python-version": "3.10"}]') }}
 
     steps:
       - uses: actions/checkout@v7
