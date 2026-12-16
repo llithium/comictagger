@@ -6,10 +6,11 @@ with a concise description and focused tests.
 
 ## Supported setup
 
-ComicTagger requires Python 3.10 or newer. The macOS build and CI workflow use
-native Apple Silicon on `macos-15`. CI checks Python 3.10 and 3.14 and builds
-the macOS application with Python 3.14. Linux and Windows remain supported by
-the application and package metadata.
+ComicTagger requires Python 3.10 or newer. Pull requests are checked on Linux
+with Python 3.10 and 3.14. Pushes to `main`, version tags and manual runs also
+build the Apple Silicon macOS application on `macos-15` with Python 3.14 (macOS
+runners are often unavailable, so pull requests don't wait for one). Linux and
+Windows remain supported by the application and package metadata.
 
 Create and activate a virtual environment, then install tox:
 
@@ -66,10 +67,12 @@ python -m tox r -m build
 
 This command validates formatting and types before building, without applying
 formatting changes. It may require platform-specific packaging tools and
-optional dependencies.
+optional dependencies. For the macOS app, follow the README's
+[Build the macOS app yourself](README.md#build-the-macos-app-yourself) steps
+(Python 3.13 or 3.14; 3.15 lacks wheels for the AVIF and JPEG XL plugins).
 
 CI runs on pushes to `main`, pull requests targeting `main`, version tags, and
-manual dispatch. Both Python versions must pass the full validation matrix
-before a version tag can publish a GitHub release. The release includes the
+manual dispatch. Both jobs must pass the full validation matrix before a version
+tag can publish a GitHub release. The release includes the
 wheel, source archive, and Apple Silicon DMG. Tags use `1.6.0` for stable releases
 or `1.6.0-beta.1` for prereleases. The workflow does not publish to PyPI.
