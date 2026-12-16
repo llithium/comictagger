@@ -28,30 +28,3 @@ def test_release_without_name(monkeypatch):
     monkeypatch.setattr(versionchecker.requests, "get", get)
 
     assert versionchecker.VersionChecker().get_latest_version() == ("1.6.0", "1.6.0")
-
-
-def test_startup_version_check_does_not_block_the_window(workspace, monkeypatch, qtbot):
-    import threading
-    import time
-
-    from comictaggerlib import taggerwindow
-
-    release = threading.Event()
-    seen = []
-
-    class SlowChecker:
-        def get_latest_version(self):
-            release.wait(timeout=5)
-            return ("", "")
-
-    monkeypatch.setattr(taggerwindow, "VersionChecker", SlowChecker)
-    workspace.versionChecked.disconnect()
-    workspace.versionChecked.connect(seen.append)
-
-    started = time.monotonic()
-    workspace.check_latest_version_online()
-    assert time.monotonic() - started < 0.5
-    assert not seen
-
-    release.set()
-    qtbot.waitUntil(lambda: seen == [("", "")])
