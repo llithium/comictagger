@@ -7,10 +7,10 @@ with a concise description and focused tests.
 ## Supported setup
 
 ComicTagger requires Python 3.10 or newer. Pull requests are checked on Linux
-with Python 3.10 and 3.14. Pushes to `main`, version tags and manual runs also
-build the Apple Silicon macOS application on `macos-15` with Python 3.14 (macOS
-runners are often unavailable, so pull requests don't wait for one). Linux and
-Windows remain supported by the application and package metadata.
+with Python 3.10 and 3.14, and build the Apple Silicon macOS application on
+`macos-15` with Python 3.14. Pushes to `main`, version tags and manual runs build
+the macOS application and check Linux with Python 3.10. Linux and Windows remain
+supported by the application and package metadata.
 
 Create and activate a virtual environment, then install tox:
 
