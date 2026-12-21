@@ -18,6 +18,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import locale
 import logging
 import os
 import pathlib
@@ -26,7 +27,7 @@ import sys
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from enum import Enum, auto
-from functools import cache
+from functools import cache, lru_cache
 from itertools import count
 from shutil import which  # noqa: F401
 from typing import Any, TypeVar, cast
@@ -171,28 +172,55 @@ class Parser(StrEnum):
     COMICFN2DICT = auto()
 
 
-def _custom_key(tup: Any) -> Any:
+def _custom_keygen() -> Callable[[Any], Any]:
     import natsort
 
-    lst = []
-    for x in natsort.os_sort_keygen()(tup):
-        ret = x
-        if isinstance(x, Sequence) and len(x) > 1 and isinstance(x[1], int) and isinstance(x[0], str) and x[0] == "":
-            ret = ("a", *x[1:])
+    # Building the natsort key function is far more expensive than using it,
+    # so make it once per sort instead of once per item.
+    os_key = natsort.os_sort_keygen()
 
-        lst.append(ret)
-    return tuple(lst)
+    def key(tup: Any) -> Any:
+        lst = []
+        for x in os_key(tup):
+            ret = x
+            if (
+                isinstance(x, Sequence)
+                and len(x) > 1
+                and isinstance(x[1], int)
+                and isinstance(x[0], str)
+                and x[0] == ""
+            ):
+                ret = ("a", *x[1:])
+
+            lst.append(ret)
+        return tuple(lst)
+
+    return key
+
+
+def _custom_key(tup: Any) -> Any:
+    return _custom_keygen()(tup)
 
 
 T = TypeVar("T")
 
 
-def os_sorted(lst: Iterable[T]) -> list[T]:
+@lru_cache(maxsize=4)
+def _os_sort_key(collate_locale: str | None) -> Callable[[Any], Any]:
+    """The sort key for the current collation locale; making one is slow, so keep it."""
     import natsort
 
-    key: Any = _custom_key
     if icu_available or platform.system() == "Windows":
-        key = natsort.os_sort_keygen()
+        return natsort.os_sort_keygen()
+    return _custom_keygen()
+
+
+def os_sorted(lst: Iterable[T]) -> list[T]:
+    try:
+        collate_locale: str | None = locale.setlocale(locale.LC_COLLATE)
+    except locale.Error:
+        collate_locale = None
+    key = _os_sort_key(collate_locale)
     lexical_sorted = sorted(lst, key=lambda item: cast(Any, item))
     return sorted(lexical_sorted, key=key)
 

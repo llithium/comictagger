@@ -424,3 +424,35 @@ def test_open_finishing_during_draft_prompt_waits_for_the_decision(tmp_path, con
     assert [archive.path for archive in selected_archives] == [paths[2]]
     assert file_list.get_current_archive() is selected_archives[0]
     assert file_list.get_selected_archive_list() == selected_archives
+
+
+def test_rows_are_found_after_sorting_and_removing(tmp_path, config, qtbot) -> None:
+    paths = [tmp_path / f"{name}.cbz" for name in ("d", "b", "e", "a", "c")]
+    file_list = FileSelectionList(None, config[0], lambda _title, _description: True)
+    qtbot.addWidget(file_list)
+    for path in paths:
+        shutil.copy(cbz_path, path)
+        file_list.add_path_item(str(path))
+
+    def check() -> None:
+        for path in file_list.loaded_paths:
+            row, archive = file_list.get_current_list_row(str(path))
+            assert row >= 0
+            assert archive.path == path
+            assert file_list.get_archive_by_row(row) is archive
+
+    check()
+    file_list.twList.sortItems(FileSelectionList.fileColNum, QtCore.Qt.SortOrder.DescendingOrder)
+    check()
+    file_list.remove_archive_list([file_list.get_archive_by_row(0), file_list.get_archive_by_row(2)])
+    assert file_list.loaded_paths == {tmp_path / "d.cbz", tmp_path / "b.cbz", tmp_path / "a.cbz"}
+    assert file_list.twList.rowCount() == 3
+    check()
+    assert file_list.get_current_list_row(str(tmp_path / "e.cbz")) == (-1, None)
+
+    # Re-adding a removed file gives it a fresh row that can be found too.
+    _row, archive = file_list.add_path_item(str(tmp_path / "e.cbz"))
+    row, found = file_list.get_current_list_row(str(tmp_path / "e.cbz"))
+    assert found is archive
+    assert file_list.get_archive_by_row(row) is archive
+    check()

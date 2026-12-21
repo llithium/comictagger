@@ -137,9 +137,18 @@ class ComicArchive:
         hash_archive: str = "",
     ) -> None:
         self._tag_cache: dict[str, GenericMetadata] = {}
+        # Whether each tag type is present, so menus and list refreshes don't
+        # reopen the archive and re-parse its tags every time a file is shown.
+        self._has_tags_cache: dict[str, bool] = {}
         self._page_names: list[str] | None = None
+        # File size and mtime when the caches above were filled. A change made
+        # outside this object (another app, a sync) drops them.
+        self._cache_stamp: tuple[int, int] | None = None
         self.hash_archive = hash_archive
         self.default_image_path = default_image_path
+        # Set when the archiver was picked because is_valid() passed, so the
+        # comic check below doesn't open the file a second time to ask again.
+        self._known_valid = False
 
         if isinstance(path, Archiver):
             self.path = path.path
@@ -158,6 +167,7 @@ class ComicArchive:
                     and archiver.is_valid(self.path)
                 ):
                     self.archiver = archiver.open(self.path)
+                    self._known_valid = True
                     archiver_missing = False
                     break
 
@@ -165,16 +175,38 @@ class ComicArchive:
                 for archiver in archivers:
                     if archiver.enabled and archiver.is_valid(self.path):
                         self.archiver = archiver.open(self.path)
+                        self._known_valid = True
                         break
 
     def reset_cache(self) -> None:
         self._page_names = None
         self._tag_cache.clear()
+        self._has_tags_cache.clear()
+        self._cache_stamp = None
+
+    def _file_stamp(self) -> tuple[int, int] | None:
+        try:
+            st = os.stat(self.path)
+        except (OSError, ValueError):
+            return None
+        return st.st_size, st.st_mtime_ns
+
+    def _check_cache(self) -> None:
+        stamp = self._file_stamp()
+        if stamp != self._cache_stamp:
+            self.reset_cache()
+            self._cache_stamp = stamp
+
+    def _forget_tags(self, tag_id: str) -> None:
+        self._tag_cache.pop(tag_id, None)
+        self._has_tags_cache.pop(tag_id, None)
 
     def load_cache(self, tag_ids: Iterable[str]) -> None:
+        self._check_cache()
         for tag_id in tag_ids:
             if tag_id not in tags:
                 continue
+            self._has_tags_cache.pop(tag_id, None)
             md = self._read_tags(tag_id)
             if not md.is_empty:
                 self._tag_cache[tag_id] = md.copy()
@@ -196,6 +228,7 @@ class ComicArchive:
         # instead of only replacing ``path`` so a post-rename refresh reads the
         # archive at its new location.
         self.archiver = type(self.archiver).open(new_path)
+        self._known_valid = False
         self.reset_cache()
         if remove_empty_source_dir:
             try:
@@ -223,7 +256,7 @@ class ComicArchive:
         if (
             not (isinstance(self.archiver, UnknownArchiver))
             and self.get_number_of_pages() > 0
-            and self.archiver.is_valid(self.path)
+            and (self._known_valid or self.archiver.is_valid(self.path))
         ):
             return True
 
@@ -233,9 +266,13 @@ class ComicArchive:
         return self.archiver.extension()
 
     def read_tags(self, tag_id: str) -> GenericMetadata:
+        self._check_cache()
         if tag_id in self._tag_cache:
             return self._tag_cache[tag_id].copy()
-        return self._read_tags(tag_id)
+        md = self._read_tags(tag_id)
+        if not md.is_empty:
+            self._tag_cache[tag_id] = md.copy()
+        return md
 
     def _read_tags(self, tag_id: str) -> GenericMetadata:
         tag = tags[tag_id]
@@ -243,9 +280,16 @@ class ComicArchive:
             return GenericMetadata()
         md = tag.read_tags(self.archiver)
         # The presence check distinguishes an empty tag from no tag.
-        if not md.is_empty or tag.has_tags(self.archiver):
+        if not md.is_empty or self._tag_present(tag_id):
             md.apply_default_page_list(self._get_page_names())
         return md
+
+    def _tag_present(self, tag_id: str) -> bool:
+        present = self._has_tags_cache.get(tag_id)
+        if present is None:
+            present = tags[tag_id].has_tags(self.archiver)
+            self._has_tags_cache[tag_id] = present
+        return present
 
     def read_raw_tags(self, tag_id: str) -> str:
         if not tags[tag_id].enabled:
@@ -253,7 +297,7 @@ class ComicArchive:
         return tags[tag_id].read_raw_tags(self.archiver)
 
     def write_tags(self, metadata: GenericMetadata, tag_id: str) -> bool:
-        self._tag_cache.pop(tag_id, None)
+        self._forget_tags(tag_id)
         if not tags[tag_id].enabled:
             logger.warning("%s tags not enabled", tags[tag_id].name())
             return False
@@ -262,14 +306,15 @@ class ComicArchive:
         return tags[tag_id].write_tags(metadata, self.archiver)
 
     def has_tags(self, tag_id: str) -> bool:
+        self._check_cache()
         if tag_id in self._tag_cache:
             return True
         if not tags[tag_id].enabled:
             return False
-        return tags[tag_id].has_tags(self.archiver)
+        return self._tag_present(tag_id)
 
     def remove_tags(self, tag_id: str) -> bool:
-        self._tag_cache.pop(tag_id, None)
+        self._forget_tags(tag_id)
         if not tags[tag_id].enabled:
             return False
         return tags[tag_id].remove_tags(self.archiver)
@@ -313,6 +358,7 @@ class ComicArchive:
         return len(names) - 1 if is_scanner_page else None
 
     def _get_page_names(self) -> list[str]:
+        self._check_cache()
         if self._page_names is None:
             self._page_names = utils.get_page_name_list(self.archiver.get_filename_list())
         return self._page_names
