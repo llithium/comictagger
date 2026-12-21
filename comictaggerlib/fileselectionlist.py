@@ -390,6 +390,15 @@ class FileSelectionList(QtWidgets.QWidget):
         self._loads: dict[PathLoadThread, _PathLoad] = {}
         # Rows shown for files that are still being read (or downloaded), by path.
         self._pending: dict[pathlib.Path, QtWidgets.QTableWidgetItem] = {}
+        self._pending_cloud: set[pathlib.Path] = set()
+        # Fitting columns measures every row, so during a big load do it at most about once a second.
+        self._fit_timer = QtCore.QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.setInterval(1000)
+        self._fit_timer.timeout.connect(self._fit_columns)
+        # The data item of each loaded archive's row, by path, so finding a row
+        # doesn't scan the whole list. Checked on use; a miss falls back to a scan.
+        self._row_items: dict[pathlib.Path, QtWidgets.QTableWidgetItem] = {}
         self._auto_selecting = False
         self._verifying_draft_transition = False
         self._deferred_path_loads: list[Callable[[], None]] = []
@@ -802,14 +811,14 @@ class FileSelectionList(QtWidgets.QWidget):
         try:
             self.twList.setSortingEnabled(False)
             for ca in ca_list:
-                for row in range(self.twList.rowCount()):
-                    row_ca = self.get_archive_by_row(row)
-                    if row_ca == ca:
-                        if row == self.twList.currentRow():
-                            current_removed = True
-                        self.twList.removeRow(row)
-                        self.loaded_paths -= {ca.path}
-                        break
+                row = self._find_archive_row(ca)
+                if row < 0:
+                    continue
+                if row == self.twList.currentRow():
+                    current_removed = True
+                self.twList.removeRow(row)
+                self.loaded_paths -= {ca.path}
+                self._row_items.pop(ca.path, None)
             if self.twList.rowCount() > 0 and current_removed:
                 self.twList.selectRow(0)
         finally:
@@ -992,6 +1001,8 @@ class FileSelectionList(QtWidgets.QWidget):
     def _end_load(self, thread: PathLoadThread, load: _PathLoad) -> None:
         self._loads.pop(thread, None)
         self._remove_placeholders(load, set(load.placeholders))
+        if load.added and self._fit_timer.isActive():
+            self._fit_columns()
         self._update_load_bar()
         if not load.added and not load.stopped and not load.failed:
             OptionalMessageDialog.information(self, "File/Folder Open", "No readable comic archives were found.")
@@ -1003,7 +1014,7 @@ class FileSelectionList(QtWidgets.QWidget):
             return
         total = sum(load.total for load in loads)
         done = sum(load.done for load in loads)
-        cloud = sum(1 for item in self._pending.values() if item.data(PENDING_ROLE) == "cloud")
+        cloud = len(self._pending_cloud)
         text = f"Reading {done:,} of {total:,} files" if total else "Finding comics…"
         if cloud:
             text += f" · {cloud:,} still in the cloud"
@@ -1025,6 +1036,8 @@ class FileSelectionList(QtWidgets.QWidget):
         name_item.setToolTip(f"{path.name}\nDownloading from the cloud…" if in_cloud else f"{path.name}\nReading…")
         items[FileSelectionList.folderColNum].setText(str(path.parent))
         self._pending[path] = name_item
+        if in_cloud:
+            self._pending_cloud.add(path)
 
     def _remove_placeholders(self, load: _PathLoad, paths: set[pathlib.Path]) -> None:
         """Drop the rows of files that turned out not to be comics, or weren't read before a Stop."""
@@ -1032,6 +1045,7 @@ class FileSelectionList(QtWidgets.QWidget):
         for path in paths & load.placeholders:
             load.placeholders.discard(path)
             item = self._pending.pop(path, None)
+            self._pending_cloud.discard(path)
             if item is not None and item.tableWidget() is self.twList:
                 rows.append(item.row())
         if not rows:
@@ -1087,10 +1101,12 @@ class FileSelectionList(QtWidgets.QWidget):
                     return False
 
         rar_added_ro = False
+        first_batch = load.added == 0
         self.twList.setSortingEnabled(False)
         try:
             for prepared in prepared_items:
                 placeholder = self._pending.pop(prepared.archive.path, None)
+                self._pending_cloud.discard(prepared.archive.path)
                 load.placeholders.discard(prepared.archive.path)
                 if placeholder is not None and placeholder.tableWidget() is self.twList:
                     self.loaded_paths.add(prepared.archive.path)
@@ -1106,14 +1122,20 @@ class FileSelectionList(QtWidgets.QWidget):
         if rar_added_ro:
             self.rar_ro_message()
 
-        # Adjust column size
+        if first_batch or not self._loads:
+            self._fit_columns()
+        elif not self._fit_timer.isActive():
+            self._fit_timer.start()
+        return True
+
+    def _fit_columns(self) -> None:
+        self._fit_timer.stop()
         self.twList.resizeColumnToContents(FileSelectionList.readonlyColNum)
         self.twList.setColumnWidth(FileSelectionList.typeColNum, 45)
         self.twList.resizeColumnToContents(FileSelectionList.matchColNum)
         self.twList.resizeColumnToContents(FileSelectionList.folderColNum)
         if self.twList.columnWidth(FileSelectionList.folderColNum) > 250:
             self.twList.setColumnWidth(FileSelectionList.folderColNum, 250)
-        return True
 
     def rar_ro_message(self) -> None:
         if self.rar_ro_shown:
@@ -1141,12 +1163,37 @@ class FileSelectionList(QtWidgets.QWidget):
         if pl not in self.loaded_paths:
             return -1, None  # type: ignore[return-value]
 
+        item = self._row_items.get(pl)
+        if item is not None:
+            try:
+                in_list = item.tableWidget() is self.twList
+            except RuntimeError:  # the row was removed and Qt deleted its items
+                in_list = False
+            if in_list:
+                row = item.row()
+                ca = self.get_archive_by_row(row)
+                if ca is not None and ca.path == pl:
+                    return row, ca
+
         for r in range(self.twList.rowCount()):
             ca = self.get_archive_by_row(r)
             if ca is not None and ca.path == pl:
+                data_item = self.twList.item(r, FileSelectionList.dataColNum)
+                if data_item is not None:
+                    self._row_items[pl] = data_item
                 return r, ca
 
+        self._row_items.pop(pl, None)
         return -1, None  # type: ignore[return-value]
+
+    def _find_archive_row(self, ca: ComicArchive) -> int:
+        row, row_ca = self.get_current_list_row(str(ca.path))
+        if row >= 0 and row_ca == ca:
+            return row
+        for r in range(self.twList.rowCount()):
+            if self.get_archive_by_row(r) == ca:
+                return r
+        return -1
 
     def add_path_item(self, path: str) -> tuple[int, ComicArchive]:
         path = str(path)
@@ -1201,6 +1248,7 @@ class FileSelectionList(QtWidgets.QWidget):
         filename_item.setData(PENDING_ROLE, None)
         filename_item.setData(PATH_ROLE, str(ca.path))
         filename_item.setData(QtCore.Qt.ItemDataRole.UserRole, ca)
+        self._row_items[ca.path] = filename_item
         filename_item.setText(item_text)
         filename_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, item_text)
 

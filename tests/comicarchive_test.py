@@ -608,3 +608,64 @@ def test_seven_zip_rewrite_puts_the_replacement_first(tmp_path):
         "001.jpg": b"page 1",
         "002.jpg": b"page 2",
     }
+
+
+def test_tag_presence_is_remembered_until_the_file_changes(tmp_comic, monkeypatch):
+    tag = comicapi.comicarchive.tags["cr"]
+    calls = []
+    real_has_tags = type(tag).has_tags
+
+    def counting_has_tags(self, archive):
+        calls.append(archive)
+        return real_has_tags(self, archive)
+
+    monkeypatch.setattr(type(tag), "has_tags", counting_has_tags)
+    assert tmp_comic.has_tags("cr") is True
+    tmp_comic.reset_cache()
+    calls.clear()
+
+    present = [tmp_comic.has_tags("cr") for _ in range(5)]
+    assert present == [True] * 5
+    assert len(calls) == 1
+
+    # Another program removes the tags: the next check sees the new file.
+    other = comicapi.comicarchive.ComicArchive(tmp_comic.path)
+    assert other.remove_tags("cr")
+    stat_result = os.stat(tmp_comic.path)
+    os.utime(tmp_comic.path, ns=(stat_result.st_atime_ns, stat_result.st_mtime_ns + 5_000_000_000))
+    assert tmp_comic.has_tags("cr") is False
+    assert tmp_comic.read_tags("cr").is_empty
+
+
+def test_read_tags_are_reused_and_safe_to_edit(tmp_comic, monkeypatch):
+    tmp_comic.reset_cache()
+    first = tmp_comic.read_tags("cr")
+    assert not first.is_empty
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("tags were read from the archive again")
+
+    monkeypatch.setattr(type(comicapi.comicarchive.tags["cr"]), "read_tags", fail)
+    first.series = "Changed by the caller"
+    second = tmp_comic.read_tags("cr")
+    assert second.series != "Changed by the caller"
+    monkeypatch.undo()
+
+    md = second.copy()
+    md.series = "Written here"
+    assert tmp_comic.write_tags(md, "cr")
+    assert tmp_comic.read_tags("cr").series == "Written here"
+
+
+def test_comic_check_does_not_reopen_a_zip_already_validated(tmp_comic, monkeypatch):
+    archive = comicapi.comicarchive.ComicArchive(tmp_comic.path)
+    calls = []
+    real_is_zipfile = zipfile.is_zipfile
+    monkeypatch.setattr(zipfile, "is_zipfile", lambda path: calls.append(path) or real_is_zipfile(path))
+
+    assert archive.seems_to_be_a_comic_archive()
+    assert calls == []
+
+    archive.rename(tmp_comic.path.with_name("renamed.cbz"))
+    assert archive.seems_to_be_a_comic_archive()
+    assert len(calls) == 1

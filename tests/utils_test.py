@@ -261,3 +261,19 @@ def test_path_size_of_file_and_folder(tmp_path):
     (tmp_path / "sub" / "b.jpg").write_bytes(b"x" * 5)
     assert comicapi.utils.path_size(tmp_path / "a.jpg") == 10
     assert comicapi.utils.path_size(tmp_path) == 15
+
+
+def test_os_sorted_builds_its_sort_key_once(monkeypatch):
+    import natsort
+
+    calls = []
+    real_keygen = natsort.os_sort_keygen
+    monkeypatch.setattr(natsort, "os_sort_keygen", lambda *a, **k: calls.append(1) or real_keygen(*a, **k))
+    comicapi.utils._os_sort_key.cache_clear()
+    try:
+        names = [f"page {n}.jpg" for n in range(50, 0, -1)]
+        assert comicapi.utils.os_sorted(names) == [f"page {n}.jpg" for n in range(1, 51)]
+        assert comicapi.utils.os_sorted(names[:10]) == [f"page {n}.jpg" for n in range(41, 51)]
+        assert len(calls) == 1
+    finally:
+        comicapi.utils._os_sort_key.cache_clear()
