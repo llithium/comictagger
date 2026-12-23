@@ -67,8 +67,9 @@ python -m tox r -m build
 
 This command validates formatting and types before building, without applying
 formatting changes. It may require platform-specific packaging tools and
-optional dependencies. For the macOS app, follow the README's
-[macOS app](README.md#macos-app) steps.
+optional dependencies. To build only the macOS app, run `./build.sh`; see the
+README's [macOS app](README.md#macos-app) section. For the DMG, set
+`PKG_CONFIG_PATH` as above and use the tox command.
 
 CI runs on pushes to `main`, pull requests targeting `main`, version tags, and
 manual dispatch. Both jobs must pass the full validation matrix before a version

@@ -38,26 +38,20 @@ Turn on **Kapowarr naming** in the Archive Rename window, or **Use Kapowarr-comp
 
 ### macOS app
 
-This fork has no released downloads yet, so build the app on your Mac. It takes a minute or two and makes an app and a DMG. You need an Apple Silicon Mac with [Homebrew](https://brew.sh/).
+This fork has no released downloads yet, so build the app on your Mac. It takes a minute or two. You need an Apple Silicon Mac with [Homebrew](https://brew.sh/).
 
 ```bash
 brew install python icu4c pkg-config
-export PKG_CONFIG_PATH="$(brew --prefix icu4c)/lib/pkgconfig"
-export PATH="$(brew --prefix icu4c)/bin:$(brew --prefix icu4c)/sbin:$PATH"
-
 git clone https://github.com/llithium/comictagger.git
 cd comictagger
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip tox
-python -m tox r -m build
+./build.sh            # builds dist/ComicTagger.app
+./build.sh install    # also copies it to /Applications
 ```
 
-The app is `dist/ComicTagger.app` and the DMG is in `dist/binary/`. Drag the app to **Applications**. Its version looks like `0.1.dev1958` because this fork has no version tags.
-
-- **JPEG XL pages:** an app built with Python 3.15 can't open `.jxl` pages, because the JPEG XL add-on doesn't have a ready-made 3.15 version yet. If you need them, build with Python 3.14. All other image formats work.
-- **To build again later,** open the `comictagger` folder, run `git pull`, the two `export` lines, `source .venv/bin/activate` and the last command.
-- **If you switch Python versions,** delete `.venv` and `.tox` first.
+- **To update later,** run `git pull` and `./build.sh install` in the same folder. Quit ComicTagger first.
+- **Folder access:** macOS may ask again for access to your folders after a rebuild.
+- **Version:** it looks like `0.1.dev1960` because this fork has no version tags.
+- **JPEG XL pages:** an app built with Python 3.15 can't open `.jxl` pages, because the JPEG XL add-on doesn't have a ready-made 3.15 version yet. If you need them, run `brew install python@3.14` and build with `PYTHON=python3.14 ./build.sh install`. All other image formats work.
 
 Successful [CI runs](https://github.com/llithium/comictagger/actions/workflows/build.yaml) also attach a DMG, kept for 14 days. GitHub often has no Apple Silicon machine free and cancels the Mac job before it starts, so a recent one may not be there.
 
