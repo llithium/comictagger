@@ -9,9 +9,12 @@ ComicTagger is a Python and PyQt app for writing metadata to digital comics on m
 ## Features
 
 - Fetch comic information from [Comic Vine](https://comicvine.gamespot.com/).
-- Match issues using cover images and tag comics in batches.
-- Read and write ComicRack metadata in CBZ archives.
+- Auto-tag a whole folder by matching cover images. Each file is tagged as it's matched, and you can keep working during the run.
+- Fix what auto-tag missed in one **Review** view. It sorts files into needs review, no match, errors and tagged, shows your cover next to the match, and lets you search by hand without extra windows.
+- Edit tags by hand, with the open files shown as cards or a table.
+- Read and write ComicRack metadata (`ComicInfo.xml`) in CBZ archives.
 - Read CBR archives, with write support available through external [RAR tools](https://www.rarlab.com/download.htm).
+- Rename files to match their tags, including [Kapowarr's file names](#kapowarr-compatible-renaming).
 - Use the GUI or CLI for tagging, renaming, and archive operations.
 
 The [upstream wiki](https://github.com/comictagger/comictagger/wiki) covers shared features and plugin setup. Report issues with this fork in [this repository](https://github.com/llithium/comictagger/issues).
@@ -24,13 +27,39 @@ This fork can rename tagged files using Kapowarr-compatible filenames:
 {series_name} ({year}) Volume {volume_number} Issue {issue_number}
 ```
 
-In **Preferences → Rename**, enable **Use Kapowarr-compatible naming**, then review the rename preview before applying it. The profile uses embedded ComicInfo metadata, including the `Format` field for TPB, one-shot, hardcover, omnibus, and Volume-As-Issue names; it does not query or alter a Kapowarr database. When available, its year is the persisted `SeriesStartYear` from Comic Vine, with the issue year as a fallback. Auto-tag existing archives once to populate that field. Renamed files stay in their current folder; to move them as well, also check **Move files when renaming** and set **Destination Directory**. The equivalent CLI option is `--kapowarr-naming`, plus `--move --dir /path/to/destination` to move files. It cannot be combined with `--only-move`.
+Turn on **Kapowarr naming** in the Archive Rename window, or **Use Kapowarr-compatible naming** in **Preferences → Rename**, and check the preview before you apply it.
+
+- Names come from the comic's embedded ComicInfo metadata. The `Format` field decides the name for TPB, one-shot, hardcover, omnibus, and Volume-As-Issue comics. ComicTagger doesn't read or change a Kapowarr database.
+- The year is the series' start year (`SeriesStartYear`) from Comic Vine, or the issue year if that's missing. Auto-tag older archives once to fill it in.
+- Renamed files stay in their folder. To move them too, turn on **Move to Destination Directory** and set a **Destination Directory** in the preferences.
+- On the command line, use `--kapowarr-naming`, plus `--move --dir /path/to/destination` to move files. It can't be combined with `--only-move`.
 
 ## Installation
 
 ### macOS app
 
-Download Apple Silicon macOS builds from the artifacts on successful [CI runs](https://github.com/llithium/comictagger/actions/workflows/build.yaml). Version tags publish builds to this fork's [Releases](https://github.com/llithium/comictagger/releases).
+This fork has no released downloads yet, so build the app on your Mac. It takes a minute or two and makes an app and a DMG. You need an Apple Silicon Mac with [Homebrew](https://brew.sh/).
+
+```bash
+brew install python icu4c pkg-config
+export PKG_CONFIG_PATH="$(brew --prefix icu4c)/lib/pkgconfig"
+export PATH="$(brew --prefix icu4c)/bin:$(brew --prefix icu4c)/sbin:$PATH"
+
+git clone https://github.com/llithium/comictagger.git
+cd comictagger
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip tox
+python -m tox r -m build
+```
+
+The app is `dist/ComicTagger.app` and the DMG is in `dist/binary/`. Drag the app to **Applications**. Its version looks like `0.1.dev1958` because this fork has no version tags.
+
+- **JPEG XL pages:** an app built with Python 3.15 can't open `.jxl` pages, because the JPEG XL add-on doesn't have a ready-made 3.15 version yet. If you need them, build with Python 3.14. All other image formats work.
+- **To build again later,** open the `comictagger` folder, run `git pull`, the two `export` lines, `source .venv/bin/activate` and the last command.
+- **If you switch Python versions,** delete `.venv` and `.tox` first.
+
+Successful [CI runs](https://github.com/llithium/comictagger/actions/workflows/build.yaml) also attach a DMG, kept for 14 days. GitHub often has no Apple Silicon machine free and cancels the Mac job before it starts, so a recent one may not be there.
 
 ### From source
 
@@ -52,25 +81,6 @@ comictagger
 
 On Windows PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`.
 Omit `[GUI]` for CLI use, or add optional extras such as `[GUI,CBR,7Z]` for RAR and 7z support.
-
-### Build the macOS app yourself
-
-This builds the same app and DMG that CI makes. Use Python 3.14 (what CI uses) or 3.13. Python 3.15 doesn't work yet: the AVIF and JPEG XL image plugins have no 3.15 wheels, so their builds fail and no app is made.
-
-```bash
-brew install python@3.14 icu4c pkg-config
-export PKG_CONFIG_PATH="$(brew --prefix icu4c)/lib/pkgconfig"
-export PATH="$(brew --prefix icu4c)/bin:$(brew --prefix icu4c)/sbin:$PATH"
-
-cd comictagger
-"$(brew --prefix python@3.14)/bin/python3.14" -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip tox
-rm -rf .tox   # only needed if an earlier build used another Python
-python -m tox r -m build
-```
-
-Install tox in the virtual environment, as above. Homebrew's Python refuses a system-wide `pip install` ("externally-managed-environment"). The build checks formatting and types first, then puts the app in `dist/ComicTagger.app` and the DMG in `dist/binary/`. Open a new terminal later? Run the two `export` lines and `source .venv/bin/activate` again before building.
 
 ## Development
 

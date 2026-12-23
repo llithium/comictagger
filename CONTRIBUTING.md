@@ -7,7 +7,7 @@ with a concise description and focused tests.
 ## Supported setup
 
 ComicTagger requires Python 3.10 or newer. Pull requests are checked on Linux
-with Python 3.10 and 3.14, and build the Apple Silicon macOS application on
+with Python 3.10 and 3.15, and build the Apple Silicon macOS application on
 `macos-15` with Python 3.14. Pushes to `main`, version tags and manual runs build
 the macOS application and check Linux with Python 3.10. Linux and Windows remain
 supported by the application and package metadata.
@@ -68,8 +68,7 @@ python -m tox r -m build
 This command validates formatting and types before building, without applying
 formatting changes. It may require platform-specific packaging tools and
 optional dependencies. For the macOS app, follow the README's
-[Build the macOS app yourself](README.md#build-the-macos-app-yourself) steps
-(Python 3.13 or 3.14; 3.15 lacks wheels for the AVIF and JPEG XL plugins).
+[macOS app](README.md#macos-app) steps.
 
 CI runs on pushes to `main`, pull requests targeting `main`, version tags, and
 manual dispatch. Both jobs must pass the full validation matrix before a version
