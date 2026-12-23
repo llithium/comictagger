@@ -50,7 +50,7 @@ cd comictagger
 
 - **To update later,** run `git pull` and `./build.sh install` in the same folder. Quit ComicTagger first.
 - **Folder access:** macOS may ask again for access to your folders after a rebuild.
-- **Version:** it looks like `0.1.dev1960` because this fork has no version tags.
+- **Version:** a fresh clone gives one like `0.1.dev1960`, because this fork has no version tags on GitHub.
 - **JPEG XL pages:** an app built with Python 3.15 can't open `.jxl` pages, because the JPEG XL add-on doesn't have a ready-made 3.15 version yet. If you need them, run `brew install python@3.14` and build with `PYTHON=python3.14 ./build.sh install`. All other image formats work.
 
 Successful [CI runs](https://github.com/llithium/comictagger/actions/workflows/build.yaml) also attach a DMG, kept for 14 days. GitHub often has no Apple Silicon machine free and cancels the Mac job before it starts, so a recent one may not be there.

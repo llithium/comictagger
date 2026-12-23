@@ -33,6 +33,9 @@ python=
 for candidate in $candidates; do
   if [[ "$(version $candidate)" == 3.(10|11|12|13|14|15) ]]; then python=$candidate; break; fi
 done
+if [[ -z "$python" && -n "${PYTHON:-}" ]]; then
+  fail "$PYTHON isn't installed, or isn't Python 3.10 to 3.15."
+fi
 [[ -n "$python" ]] || fail "Python 3.10 to 3.15 is needed. Run: brew install python"
 
 # Start over when the last build used another Python.
