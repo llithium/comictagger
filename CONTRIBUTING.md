@@ -68,7 +68,7 @@ python -m tox r -m build
 This command validates formatting and types before building, without applying
 formatting changes. It may require platform-specific packaging tools and
 optional dependencies. For the macOS app, follow the README's
-[Build the macOS app yourself](README.md#build-the-macos-app-yourself) steps
+[macOS app](README.md#macos-app) steps
 (Python 3.13 or 3.14; 3.15 lacks wheels for the AVIF and JPEG XL plugins).
 
 CI runs on pushes to `main`, pull requests targeting `main`, version tags, and
