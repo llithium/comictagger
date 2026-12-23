@@ -38,16 +38,16 @@ Turn on **Kapowarr naming** in the Archive Rename window, or **Use Kapowarr-comp
 
 ### macOS app
 
-This fork has no released downloads yet, so build the app on your Mac. It takes a minute or two and makes the same app and DMG as CI. You need an Apple Silicon Mac with [Homebrew](https://brew.sh/).
+This fork has no released downloads yet, so build the app on your Mac. It takes a minute or two and makes an app and a DMG. You need an Apple Silicon Mac with [Homebrew](https://brew.sh/).
 
 ```bash
-brew install python@3.13 icu4c pkg-config
+brew install python icu4c pkg-config
 export PKG_CONFIG_PATH="$(brew --prefix icu4c)/lib/pkgconfig"
 export PATH="$(brew --prefix icu4c)/bin:$(brew --prefix icu4c)/sbin:$PATH"
 
 git clone https://github.com/llithium/comictagger.git
 cd comictagger
-"$(brew --prefix python@3.13)/bin/python3.13" -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip tox
 python -m tox r -m build
@@ -55,7 +55,7 @@ python -m tox r -m build
 
 The app is `dist/ComicTagger.app` and the DMG is in `dist/binary/`. Drag the app to **Applications**. Its version looks like `0.1.dev1958` because this fork has no version tags.
 
-- **Use Python 3.13 or 3.14, not 3.15.** The AVIF and JPEG XL image plugins have no 3.15 wheels, so the build fails. If plain `python3` is 3.15 on your Mac, the commands above still use 3.13.
+- **JPEG XL pages:** an app built with Python 3.15 can't open `.jxl` pages, because the JPEG XL add-on doesn't have a ready-made 3.15 version yet. If you need them, build with Python 3.14. All other image formats work.
 - **To build again later,** open the `comictagger` folder, run `git pull`, the two `export` lines, `source .venv/bin/activate` and the last command.
 - **If you switch Python versions,** delete `.venv` and `.tox` first.
 
