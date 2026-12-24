@@ -471,6 +471,7 @@ class ComicArchive:
         metadata.volume = utils.xlate_int(filename_info.get("volume", None))
         metadata.volume_count = utils.xlate_int(filename_info.get("volume_count", None))
         metadata.year = utils.xlate_int(filename_info.get("year", None))
+        metadata.series_start_year = utils.xlate_int(filename_info.get("series_year", None))
 
         metadata.scan_info = utils.xlate(filename_info.get("remainder", None))
 

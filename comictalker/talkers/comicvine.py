@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import pathlib
 import re
 import threading
@@ -204,6 +205,9 @@ class ComicVineTalker(ComicTalker):
         # When Comic Vine says the limit was hit, every request (from any thread) waits until this time.
         self._blocked_until = 0.0
         self._blocked_lock = threading.Lock()
+        # How often each series was asked for one issue, and the series whose whole issue list was fetched since startup.
+        self._issue_lookups: dict[str, int] = {}
+        self._listed_series: set[str] = set()
 
     def _log_total_requests(self) -> None:
         logger.debug("Total requests made to cv: %s", dict(self.total_requests_made))
@@ -292,7 +296,11 @@ class ComicVineTalker(ComicTalker):
         *,
         on_rate_limit: RLCallBack | None = None,
     ) -> list[ComicSeries]:
-        search_series_name = series_name if literal else utils.sanitize_title(series_name)
+        search_series_name = series_name
+        if not literal:
+            # A dash standing on its own ("lady death - pirate queen") says nothing about the title
+            words = utils.sanitize_title(series_name).split()
+            search_series_name = " ".join(word for word in words if word.strip("-"))
         cache_key = f"{series_match_thresh}\0{series_name}"
 
         logger.info("%s searching: %s", self.name, search_series_name)
@@ -311,7 +319,7 @@ class ComicVineTalker(ComicTalker):
         params = {  # CV uses volume to mean series
             "resources": "volume",
             "query": search_series_name,
-            "field_list": "volume,name,id,start_year,publisher,image,description,count_of_issues,aliases,site_detail_url",
+            "field_list": "volume,name,id,start_year,publisher,image,description,count_of_issues,aliases,site_detail_url,deck",
             "page": 1,
             "limit": 100,
         }
@@ -441,46 +449,82 @@ class ComicVineTalker(ComicTalker):
         cvc = self.cacher()
         results: list[GenericMetadata] = []
         needed_volumes: list[str] = []
+        needed_counts: list[int | None] = []
         start_year = utils.xlate_int(year)
+        wanted = self._issue_key(issue_number)
+
+        def is_wanted(issue: CVIssue) -> bool:
+            _, _, cover_year = utils.parse_date_str(issue.get("cover_date"))
+            in_date_window = start_year is None or (
+                cover_year is not None and start_year <= cover_year <= start_year + 1
+            )
+            return in_date_window and self._issue_key(issue.get("issue_number")) == wanted
+
         for series_id in dict.fromkeys(map(str, series_id_list)):
             series_record = cvc.get_series_info(series_id, self.id, expire_stale=False)
             issues = cvc.get_series_issues_info(series_id, self.id) if series_record else []
             for cached, _ in issues:
                 issue: CVIssue = json.loads(cached.data)
-                _, _, cover_year = utils.parse_date_str(issue.get("cover_date"))
-                in_date_window = start_year is None or (
-                    cover_year is not None and start_year <= cover_year <= start_year + 1
-                )
-                if issue.get("issue_number") == issue_number and in_date_window:
-                    series = self._fetch_series_data(int(series_id), on_rate_limit=on_rate_limit)
+                if is_wanted(issue):
+                    series = self._candidate_series(int(series_id), on_rate_limit=on_rate_limit)
                     results.append(self._map_comic_issue_to_metadata(issue, series))
                     break
             else:
                 cached_count = json.loads(series_record.data.data).get("count_of_issues") if series_record else None
-                if not issues or cached_count != len(issues):
+                if series_id not in self._listed_series and (not issues or cached_count != len(issues)):
                     needed_volumes.append(series_id)
+                    needed_counts.append(cached_count)
 
         if not needed_volumes:
             return results
 
-        flt = f"volume:{'|'.join(needed_volumes)},issue_number:{issue_number}"
-        if start_year is not None:
-            flt += f",cover_date:{start_year}-1-1|{start_year + 1}-12-31"
-
         params = {
             "field_list": "id,volume,issue_number,name,image,cover_date,site_detail_url,description,aliases,associated_images",
-            "filter": flt,
         }
-        fetched = self._fetch_all_issue_pages(params, on_rate_limit=on_rate_limit)
-        self._cache_issues(cvc, fetched, complete=False)
+        if self._should_list_whole_series(needed_volumes, needed_counts):
+            params["filter"] = f"volume:{'|'.join(needed_volumes)}"
+            listed = self._fetch_all_issue_pages(params, on_rate_limit=on_rate_limit)
+            self._cache_issues(cvc, listed, complete=False)
+            self._listed_series.update(needed_volumes)
+            fetched = [issue for issue in listed if is_wanted(issue)]
+        else:
+            params["filter"] = f"volume:{'|'.join(needed_volumes)},issue_number:{issue_number}"
+            if start_year is not None:
+                params["filter"] += f",cover_date:{start_year}-1-1|{start_year + 1}-12-31"
+            fetched = self._fetch_all_issue_pages(params, on_rate_limit=on_rate_limit)
+            self._cache_issues(cvc, fetched, complete=False)
+            for series_id in needed_volumes:
+                self._issue_lookups[series_id] = self._issue_lookups.get(series_id, 0) + 1
         series_by_id: dict[int, ComicSeries] = {}
         fetched_results = []
         for issue in fetched:
             series_id_int = issue["volume"]["id"]
             if series_id_int not in series_by_id:
-                series_by_id[series_id_int] = self._fetch_series_data(series_id_int, on_rate_limit=on_rate_limit)
+                series_by_id[series_id_int] = self._candidate_series(series_id_int, on_rate_limit=on_rate_limit)
             fetched_results.append(self._map_comic_issue_to_metadata(issue, series_by_id[series_id_int]))
         return fetched_results + results
+
+    @staticmethod
+    def _issue_key(issue_number: str | None) -> str:
+        return IssueString((issue_number or "").strip()).as_string().casefold()
+
+    def _should_list_whole_series(self, series_ids: list[str], issue_counts: list[int | None]) -> bool:
+        """Fetch every issue of these series at once, once that costs no more than the single lookups already made.
+
+        Tagging a folder with a run of one series otherwise costs a request for every file.
+        """
+        total = sum(count or 0 for count in issue_counts)
+        if not total or None in issue_counts:
+            return False
+        lookups = min(self._issue_lookups.get(series_id, 0) for series_id in series_ids)
+        return lookups >= math.ceil(total / 100)
+
+    def _candidate_series(self, series_id: int, on_rate_limit: RLCallBack | None) -> ComicSeries:
+        """A series to compare against. What the search returned is enough, so don't request each one again."""
+        record = self.cacher().get_series_info(str(series_id), self.id)
+        if record is not None:
+            return self._format_series(json.loads(record.data.data))
+        return self._fetch_series_data(series_id, on_rate_limit=on_rate_limit)
 
     @staticmethod
     def _series_record(series: CVSeries) -> Series:
@@ -825,8 +869,11 @@ class ComicVineTalker(ComicTalker):
         cached_series = cvc.get_series_info(str(series_id), self.id)
 
         logger.debug("Series cached: %s", bool(cached_series))
-        if cached_series is not None and cached_series.complete:
-            return self._format_series(json.loads(cached_series.data.data))
+        if cached_series is not None:
+            series: CVSeries = json.loads(cached_series.data.data)
+            # A search result with a deck has everything _format_series uses. Older cached results lack it.
+            if cached_series.complete or "deck" in series:
+                return self._format_series(series)
 
         series_url = urljoin(self.api_url, f"volume/{CVTypeID.Volume}-{series_id}/")  # CV uses volume to mean series
 

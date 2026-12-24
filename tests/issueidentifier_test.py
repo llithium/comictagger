@@ -380,3 +380,127 @@ def test_candidate_covers_download_side_by_side(identifier, cbz, monkeypatch):
     assert most == 3
     assert result == comictaggerlib.issueidentifier.Result.multiple_good_matches
     assert sorted(match.md.issue_id for match in matches) == ["0", "1", "2"]
+
+
+class FakeTalker:
+    """Serves series and issues from lists, and records which series were asked for."""
+
+    id = name = "fake"
+
+    def __init__(self, *entries):
+        self.entries = entries  # (series, issues)
+        self.lookups = []
+
+    def search_for_series(self, name, **kwargs):
+        return [series for series, _ in self.entries]
+
+    def fetch_issues_by_series_issue_num_and_year(self, ids, number, year, **kwargs):
+        self.lookups.append((ids, number, year))
+        return [
+            issue
+            for series, issues in self.entries
+            for issue in issues
+            if series.id in ids and issue.issue == number and (year is None or year <= issue.year <= year + 1)
+        ]
+
+
+def entry(id, name, start_year, year, cover_hash, *, number="1", count=50):
+    cover = comicapi.genericmetadata.ImageHash(Hash=cover_hash, Kind="ahash", URL="")
+    series, issue = candidate(id, cover)
+    series.name, series.start_year, series.count_of_issues = name, start_year, count
+    issue.issue, issue.year, issue.series_id = number, year, id
+    return series, [issue]
+
+
+GOOD, BAD = 0, (1 << 64) - 1
+
+
+@pytest.fixture
+def identify(identifier, cbz, monkeypatch):
+    monkeypatch.setattr(identifier, "calculate_hash", lambda *args, **kwargs: 0)
+
+    def run(talker, **query):
+        identifier.talker = talker
+        metadata = comicapi.genericmetadata.GenericMetadata(is_empty=False, **query)
+        result, matches = identifier.identify(cbz, metadata)
+        return result, [match.md.issue_id for match in matches]
+
+    return run
+
+
+Found = comictaggerlib.issueidentifier.Result
+
+
+def test_series_year_picks_the_series(identify):
+    talker = FakeTalker(
+        entry("1940", "Batman", 1940, 2005, GOOD, number="642"), entry("2011", "Batman", 2011, 2065, GOOD, number="642")
+    )
+    assert identify(talker, series="Batman", issue="642", series_start_year=1940) == (Found.single_good_match, ["1940"])
+    assert talker.lookups == [(["1940"], "642", None)]
+
+
+@pytest.mark.parametrize("query", [{"year": 1940}, {"volume": 1940}], ids=["year", "volume"])
+def test_year_in_the_name_can_be_the_series_year(identify, query):
+    talker = FakeTalker(entry("1940", "Batman", 1940, 2005, GOOD, number="642"))
+    assert identify(talker, series="Batman", issue="642", **query) == (Found.single_good_match, ["1940"])
+
+
+def test_other_series_are_tried_when_the_series_year_gives_no_good_match(identify):
+    talker = FakeTalker(entry("wrong", "Saga", 2011, 2012, BAD), entry("right", "Saga", 2012, 2012, GOOD))
+    assert identify(talker, series="Saga", issue="1", series_start_year=2011) == (Found.single_good_match, ["right"])
+
+
+def test_missing_issue_number_only_matches_one_shots(identify):
+    talker = FakeTalker(
+        entry("ongoing", "Fangers", 2026, 2026, GOOD), entry("one-shot", "Fangers", 2026, 2026, GOOD, count=1)
+    )
+    assert identify(talker, series="Fangers", year=2026) == (Found.single_good_match, ["one-shot"])
+    assert talker.lookups == [(["one-shot"], "1", 2026)]
+
+
+def test_joined_words_are_searched_apart(identify):
+    talker = FakeTalker(entry("1", "Superman/Gen 13", 2000, 2000, GOOD))
+    assert identify(talker, series="SupermanGen 13", issue="1", year=2000) == (Found.single_good_match, ["1"])
+
+
+def test_same_cover_goes_to_the_issue_that_fits_best(identify):
+    original, reprint = entry("original", "Saga", 2012, 2012, GOOD), entry("reprint", "Saga", 2013, 2013, GOOD)
+    assert identify(FakeTalker(original, reprint), series="Saga", issue="1", year=2012) == (
+        Found.single_good_match,
+        ["original"],
+    )
+
+
+def test_same_cover_stays_undecided_when_each_issue_fits_in_its_own_way(identify):
+    by_year, by_name = (
+        entry("year", "Swamp Things", 2012, 2012, GOOD),
+        entry("name", "Swamp Thing", 2013, 2013, GOOD),
+    )
+    result, matches = identify(FakeTalker(by_year, by_name), series="Swamp Thing", issue="1", year=2012)
+    assert result == Found.multiple_good_matches
+    assert sorted(matches) == ["name", "year"]
+
+
+@pytest.mark.parametrize(
+    "average, perception, expected",
+    [(5, 12, 5), (20, 6, 6), (12, 30, 16), (25, 30, 25), (15, 20, 15)],
+    ids=["agree", "rescued", "rejected", "both-bad", "unsure"],
+)
+def test_second_hash_confirms_downloaded_covers(identifier, average, perception, expected):
+    assert identifier._confirm_distance(average, perception) == expected
+
+
+def test_unrelated_downloaded_cover_is_not_a_good_match(identifier, cbz, monkeypatch):
+    fetch = Mock(return_value=cbz.get_page(0))
+    monkeypatch.setattr(comictaggerlib.issueidentifier.ImageFetcher, "fetch", fetch)
+    # The average hashes agree and the perception hashes don't
+    monkeypatch.setattr(
+        identifier, "calculate_hash", lambda data=b"", image=None, *, kind: BAD if data and kind == "phash" else GOOD
+    )
+    cover = comicapi.genericmetadata.ImageHash(Hash=0, Kind="", URL="https://example.com/cover.png")
+    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms: [candidate("1", cover)])
+
+    result, matches = identifier.identify(cbz, cbz.read_tags("cr"))
+
+    assert result == Found.single_bad_cover_score
+    assert fetch.call_count == 1

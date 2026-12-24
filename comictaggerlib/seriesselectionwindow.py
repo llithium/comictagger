@@ -150,6 +150,7 @@ class SeriesSelectionWindow(SelectionWindow[ComicSeries]):
         issue_count: int | None = None,
         autoselect: bool = False,
         literal: bool = False,
+        series_year: int | None = None,
     ) -> None:
         super().__init__(
             parent,
@@ -160,6 +161,7 @@ class SeriesSelectionWindow(SelectionWindow[ComicSeries]):
         self.series_name = series_name
         self.issue_number = issue_number
         self.year = year
+        self.series_year = series_year
         self.issue_count = issue_count
         self.series_id: str = ""
         self.comic_archive = comic_archive
@@ -309,6 +311,7 @@ class SeriesSelectionWindow(SelectionWindow[ComicSeries]):
         md.series = self.series_name
         md.issue = self.issue_number
         md.year = self.year
+        md.series_start_year = self.series_year
         md.issue_count = self.issue_count
 
         self.id_thread = IdentifyThread(self.comic_archive, self.config, self.talker, md)
@@ -473,6 +476,7 @@ class SeriesSelectionWindow(SelectionWindow[ComicSeries]):
             self.year,
             sort_by_year=self.config.Issue_Identifier__sort_series_by_year,
             exact_matches_first=self.config.Issue_Identifier__exact_series_matches_first,
+            series_year=self.series_year,
         )
         self.series_list = {result.id: result for result in sorted_results}
 

@@ -28,10 +28,11 @@ import os
 import re
 from operator import itemgetter
 from re import Match
-from typing import Protocol, TypedDict
+from typing import Protocol
 from urllib.parse import unquote
 
 from text2digits import text2digits
+from typing_extensions import NotRequired, TypedDict
 
 from comicapi import filenamelexer, issuestring
 
@@ -45,7 +46,8 @@ placeholders_allow_dashes = [re.compile(r"[_]"), re.compile(r"  +")]
 
 
 class FileNameParser:
-    volume_regex = r"v(?:|ol|olume)\.?\s?"
+    # The word boundary keeps the "V8" in "DV8" from being read as volume 8
+    volume_regex = r"\bv(?:|ol|olume)\.?\s?"
 
     def __init__(self) -> None:
         self.series = ""
@@ -234,7 +236,7 @@ class FileNameParser:
                     series, _, _ = series.rpartition(" ")
 
         if volume:
-            series = re.sub(r"\s+v(|ol|olume)$", "", series)
+            series = re.sub(r"\s+v(|ol|olume)$", "", series, flags=re.IGNORECASE)
 
         return series.strip().strip("-_.").strip(), volume.strip()
 
@@ -328,6 +330,63 @@ class FilenameInfo(TypedDict):
     volume_count: str
     year: str
     format: str
+    # The year the series started, when the filename says so. `year` is the year of the issue.
+    series_year: NotRequired[str]
+
+
+# Kapowarr's stock names, which ComicTagger's Kapowarr-compatible renaming also writes:
+#   Batman (1940) Volume 01 Issue 642
+#   Batman (2012) Volume 004                (a collected volume, which Comic Vine lists as issue 4)
+#   Moon Knight (2024) Volume 02 TPB        (the only issue of its series)
+library_name = re.compile(
+    r"(?P<series>\S.*?) \((?P<series_year>\d{4}|Unknown Year)\) Volume (?P<volume>\d+)"
+    r"(?: Issue (?P<issue>-?[^\s()]+)| (?P<format>TPB|OS|One-Shot|HC|Hard-Cover|Omnibus))?"
+)
+library_formats = {"OS": "One-Shot", "HC": "Hard-Cover"}
+
+
+def parse_library_name(filename: str) -> FilenameInfo | None:
+    """Parse a name in Kapowarr's stock format, or return None if it isn't one.
+
+    The year in these names is when the series started, not when the issue came out. The general parsers can't
+    tell the two apart, and looking for Batman #642 among comics published in 1940 finds nothing.
+    """
+    stem, ext = os.path.splitext(os.path.basename(filename))
+    match = library_name.fullmatch(stem.strip())
+    if match is None:
+        return None
+
+    volume = match["volume"].lstrip("0")
+    if match["issue"]:
+        issue = issuestring.IssueString(match["issue"]).as_string()
+        # Kapowarr pads the raw issue number, so "½" is written as "0½"
+        if issue.startswith("0") and issue[1:].isnumeric() and not issue[1:].isdecimal():
+            issue = issue[1:]
+    elif match["format"]:
+        issue = "1"
+    else:
+        issue, volume = volume or "0", ""
+
+    info = FilenameInfo(
+        alternate="",
+        annual="annual" in match["series"].casefold().split(),
+        archive=ext.removeprefix(".").casefold(),
+        c2c=False,
+        fcbd=False,
+        issue=issue,
+        issue_count="",
+        publisher="",
+        remainder="",
+        series=match["series"],
+        title="",
+        volume=volume,
+        volume_count="",
+        year="",
+        format=library_formats.get(match["format"], match["format"] or ""),
+    )
+    if match["series_year"].isdecimal():
+        info["series_year"] = match["series_year"]
+    return info
 
 
 protofolius_issue_number_scheme = {

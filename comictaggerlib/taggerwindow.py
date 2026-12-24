@@ -1452,6 +1452,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
             issue_count,
             autoselect,
             literal,
+            self._series_year_for(series_name),
         )
         self._forget_issue_lookup()
         self.selector = selector
@@ -1483,6 +1484,12 @@ class TaggerWindow(QtWidgets.QMainWindow):
         self.searchPanel.canceled.connect(self.searchDock.hide)
         self.searchPanel.ratelimit.connect(self.on_ratelimit)
 
+    def _series_year_for(self, series_name: str) -> int | None:
+        """When the series started, unless the series name was changed since the tags or filename were read."""
+        if utils.same_title(series_name, self.metadata.series or ""):
+            return self.metadata.series_start_year
+        return None
+
     def show_search_panel(self, series_name: str, issue_number: str, year: int | None, literal: bool = False) -> None:
         self._forget_issue_lookup()
         self.selector = None
@@ -1490,7 +1497,15 @@ class TaggerWindow(QtWidgets.QMainWindow):
         self.searchDock.show()
         self.searchDock.raise_()
         self.resizeDocks([self.searchDock], [max(320, self.height() // 2)], QtCore.Qt.Orientation.Vertical)
-        self.searchPanel.start(series_name, issue_number, year, self.config[0], self.current_talker(), literal)
+        self.searchPanel.start(
+            series_name,
+            issue_number,
+            year,
+            self.config[0],
+            self.current_talker(),
+            literal,
+            series_year=self._series_year_for(series_name),
+        )
         if series_name:
             self.searchPanel.seriesTable.setFocus()
 

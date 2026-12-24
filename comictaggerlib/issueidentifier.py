@@ -47,12 +47,24 @@ class SearchKeys(TypedDict):
     month: int | None
     year: int | None
     issue_count: int | None
+    series_year: int | None
 
 
 CoverHashKind = Literal["ahash", "phash"]
 
 # Candidate covers are downloaded this many at a time, instead of one after another.
 COVER_FETCH_WORKERS = 4
+
+# Covers are only ever shrunk to a hash a few pixels wide. Decoding a page at about this size takes a fraction of the time.
+COVER_DECODE_SIZE = (500, 768)
+
+# A second kind of hash checks what the average hash says about a downloaded cover. Unrelated covers are rarely closer
+# than CONFIRM, while scans of the same cover rarely differ by more than SAME.
+PHASH_SAME = 10
+PHASH_CONFIRM = 20
+
+# Covers this close are the same art, so other evidence can choose between them.
+SAME_ART_SCORE = 8
 
 
 def _covers_to_fetch(covers: Iterable[ImageHash | None]) -> list[str]:
@@ -168,8 +180,8 @@ class IssueIdentifier:
 
         terms = self._get_search_keys(md)
 
-        # we need, at minimum, a series and issue number
-        if not (terms["series"] and terms["issue_number"]):
+        # we need, at minimum, a series
+        if not terms["series"]:
             self.log_msg("Not enough info for a search!")
             return Result.no_matches, []
 
@@ -180,9 +192,23 @@ class IssueIdentifier:
             issues = self._search_for_issues(terms)
             self.log_msg(f"Found {len(issues)} series that have an issue #{terms['issue_number']}")
             final_cover_matching, full = self._cover_matching(images, lambda: self._get_extra_images(ca, md), issues)
+            series_year = terms["series_year"]
+            only_that_year = series_year is not None and all(series.start_year == series_year for series, _ in issues)
+            if issues and only_that_year and not self._has_good_match(final_cover_matching):
+                self.log_msg(f"No good match in a series from {series_year}. Trying series from other years.")
+                seen = {issue.issue_id for _, issue in issues}
+                issues += [
+                    found
+                    for found in self._search_for_issues({**terms, "series_year": None})
+                    if found[1].issue_id not in seen
+                ]
+                final_cover_matching, full = self._cover_matching(
+                    images, lambda: self._get_extra_images(ca, md), issues
+                )
         except IssueIdentifierNetworkError:
             return Result.fetch_data_failure, []
         final_cover_matching = self._filter_tpb(md, final_cover_matching)
+        final_cover_matching = self._prefer_best_evidence(terms, final_cover_matching)
 
         best_score = 0
         if final_cover_matching:
@@ -222,6 +248,39 @@ class IssueIdentifier:
                 self.log_msg("--------------------------------------------------------------------------")
 
         return search_result, final_cover_matching
+
+    def _has_good_match(self, matches: list[IssueResult]) -> bool:
+        return bool(matches) and matches[0].distance < self.min_score_thresh
+
+    def _prefer_best_evidence(self, terms: SearchKeys, matches: list[IssueResult]) -> list[IssueResult]:
+        """Settle a tie between issues with the same cover, such as a reprint or a translated edition.
+
+        One issue wins only when it fits the search better than each of the others on some point (the exact title, the
+        series' year, the issue's date) and worse on none. Otherwise the choice stays with the user.
+        """
+        if len(matches) < 2 or not self._has_good_match(matches):
+            return matches
+
+        def evidence(match: IssueResult) -> tuple[bool, ...]:
+            return (
+                utils.same_title(terms["series"], match.series.name),
+                terms["series_year"] is None or match.series.start_year == terms["series_year"],
+                terms["year"] is None or match.md.year == terms["year"],
+                terms["year"] is None or terms["month"] is None or match.md.month == terms["month"],
+            )
+
+        found = [(match, evidence(match)) for match in matches]
+        for match, points in found:
+            if match.distance > max(SAME_ART_SCORE, matches[0].distance):
+                continue
+            if all(
+                points != other_points and all(mine >= theirs for mine, theirs in zip(points, other_points))
+                for other, other_points in found
+                if other is not match
+            ):
+                self.log_msg(f"{len(matches)} issues share this cover. {match.series.name} fits the search best.")
+                return [match]
+        return matches
 
     def _crop_double_page(self, im: Image.Image) -> Image.Image | None:
         w, h = im.size
@@ -293,17 +352,22 @@ class IssueIdentifier:
 
             cover_hash = cover.Hash if cover.Kind in ("phash", "ahash") else remote_hash(cover.URL, kind)
             if cover_hash is not None:
-                remote_hashes.append((cover.URL, kind, cover_hash))
+                downloaded = cover.Kind not in ("phash", "ahash")
+                confirm_hash = remote_hash(cover.URL, "phash") if downloaded and kind == "ahash" else None
+                remote_hashes.append((cover.URL, kind, cover_hash, confirm_hash))
 
         best = Score(score=100, url="", remote_hash=0, local_hash=0, local_hash_name="0")
-        local_by_kind = {kind: local_hashes(kind) for _, kind, _ in remote_hashes}
+        local_by_kind = {kind: local_hashes(kind) for _, kind, _, _ in remote_hashes}
         if not local_by_kind:
             return best
 
         for index in range(len(next(iter(local_by_kind.values())))):
-            for url, kind, cover_hash in remote_hashes:
+            for url, kind, cover_hash, confirm_hash in remote_hashes:
                 name, local_hash = local_by_kind[kind][index]
                 distance = ImageHasher.hamming_distance(local_hash, cover_hash)
+                if confirm_hash is not None:
+                    confirm_distance = ImageHasher.hamming_distance(local_hashes("phash")[index][1], confirm_hash)
+                    distance = self._confirm_distance(distance, confirm_distance)
                 self.log_msg(f" -  {distance:03}")
                 if distance < best.score:
                     best = Score(
@@ -312,6 +376,14 @@ class IssueIdentifier:
                 if distance == 0:
                     return best
         return best
+
+    def _confirm_distance(self, average: int, perception: int) -> int:
+        """Correct an average hash distance with a perception hash of the same two covers."""
+        if perception <= PHASH_SAME:
+            return min(average, perception)
+        if perception > PHASH_CONFIRM:
+            return max(average, self.min_score_thresh)
+        return average
 
     def _check_requirements(self, ca: ComicArchive) -> bool:
 
@@ -323,6 +395,7 @@ class IssueIdentifier:
     def _process_cover(self, name: str, image_data: bytes) -> list[tuple[str, Image.Image]]:
         try:
             cover_image: Image.Image = Image.open(io.BytesIO(image_data))
+            cover_image.draft(None, COVER_DECODE_SIZE)  # only JPEGs can do this, others load at full size
             cover_image.load()
             images: list[tuple[str, Image.Image]] = [(name, cover_image)]
         except Exception as e:
@@ -367,7 +440,16 @@ class IssueIdentifier:
             month=md.month,
             year=md.year,
             issue_count=md.issue_count,
+            series_year=self._get_series_year(md),
         )
+
+    @staticmethod
+    def _get_series_year(md: GenericMetadata) -> int | None:
+        """The year the series started, which is also how volumes are often numbered ("Batman v2011")."""
+        if md.series_start_year is not None:
+            return md.series_start_year
+        volume = utils.xlate_int(md.volume)
+        return volume if volume is not None and 1900 <= volume < 2100 else None
 
     def _user_canceled(self, callback: Callable[[], Any] | None = None) -> Any:
         if self.cancel:
@@ -377,20 +459,21 @@ class IssueIdentifier:
 
     def _print_terms(self, keys: SearchKeys, images: list[tuple[str, Image.Image]]) -> None:
         assert keys["series"]
-        assert keys["issue_number"]
         self.log_msg(f"Using {self.talker.name} to search for:")
         self.log_msg("\tSeries: " + keys["series"])
-        self.log_msg("\tIssue:  " + keys["issue_number"])
+        self.log_msg("\tIssue:  " + (keys["issue_number"] or "none, so looking for one-shots"))
         if keys["month"] is not None:
             self.log_msg("\tMonth:  " + str(keys["month"]))
         if keys["year"] is not None:
             self.log_msg("\tYear:   " + str(keys["year"]))
+        if keys["series_year"] is not None:
+            self.log_msg("\tSeries started: " + str(keys["series_year"]))
         if keys["issue_count"] is not None:
             self.log_msg("\tCount:  " + str(keys["issue_count"]))
         for name, _ in images:
             self.log_msg("Cover: " + name)
 
-        self.log_msg(f"Searching for {keys['series']} #{keys['issue_number']} ...")
+        self.log_msg(f"Searching for {keys['series']} #{keys['issue_number'] or '1'} ...")
 
     def _filter_series(self, terms: SearchKeys, search_results: list[ComicSeries]) -> list[ComicSeries]:
         assert terms["series"]
@@ -410,6 +493,9 @@ class IssueIdentifier:
                 if utils.titles_match(terms["series"], name, self.series_match_thresh):
                     length_approved = True
                     break
+            # without an issue number only a series with a single issue can be told apart
+            if not terms["issue_number"] and item.count_of_issues != 1:
+                length_approved = False
             # remove any series from publishers on the filter
             if self.use_publisher_filter and item.publisher:
                 if item.publisher.casefold() in self.publisher_filter:
@@ -462,7 +548,7 @@ class IssueIdentifier:
             )
         )
 
-    def _search_for_issues(self, terms: SearchKeys) -> list[tuple[ComicSeries, GenericMetadata]]:
+    def _search_for_series(self, terms: SearchKeys) -> list[ComicSeries]:
         try:
             search_results = self.talker.search_for_series(
                 terms["series"],
@@ -474,24 +560,52 @@ class IssueIdentifier:
             self.log_msg(f"Error searching for series.\n{e}")
             raise IssueIdentifierNetworkError from e
 
-        if not search_results:
-            return []
+        return self._filter_series(terms, search_results) if search_results else []
 
-        filtered_series = self._filter_series(terms, search_results)
+    def _search_for_issues(self, terms: SearchKeys) -> list[tuple[ComicSeries, GenericMetadata]]:
+        filtered_series = self._search_for_series(terms)
         if not filtered_series:
+            separated = utils.split_joined_words(terms["series"])
+            if separated != terms["series"]:
+                self.log_msg(f"No series named {terms['series']}. Trying {separated}.")
+                filtered_series = self._search_for_series({**terms, "series": separated})
+
+        # The series' year picks out the right one of many series with the same name. Its issues can be from any later
+        # year, so the issue's own year has nothing to add.
+        year = terms["year"]
+        same_start = [series for series in filtered_series if series.start_year == terms["series_year"]]
+        if terms["series_year"] is not None and same_start:
+            if issues := self._fetch_issues(same_start, terms, None):
+                return issues
+            filtered_series = [series for series in filtered_series if series not in same_start]
+
+        if issues := self._fetch_issues(filtered_series, terms, year):
+            return issues
+
+        # "Batman (1940) 642" gives the year Batman started, not the year #642 came out.
+        same_start = [series for series in filtered_series if series.start_year == year]
+        if year is not None and same_start:
+            self.log_msg(f"No issue from {year}. Trying series that started in {year}.")
+            return self._fetch_issues(same_start, terms, None)
+        return []
+
+    def _fetch_issues(
+        self, series_list: list[ComicSeries], terms: SearchKeys, year: int | None
+    ) -> list[tuple[ComicSeries, GenericMetadata]]:
+        if not series_list:
             return []
 
-        self.log_msg(f"Searching in {len(filtered_series)} series")
+        self.log_msg(f"Searching in {len(series_list)} series")
 
-        self._user_canceled(functools.partial(self.progress_callback, 0, len(filtered_series), b""))
+        self._user_canceled(functools.partial(self.progress_callback, 0, len(series_list), b""))
 
-        series_by_id = {series.id: series for series in filtered_series}
+        series_by_id = {series.id: series for series in series_list}
 
         try:
             talker_result = self.talker.fetch_issues_by_series_issue_num_and_year(
                 list(series_by_id.keys()),
-                terms["issue_number"],
-                terms["year"],
+                terms["issue_number"] or "1",
+                year,
                 on_rate_limit=self.on_rate_limit,
             )
         except TalkerError as e:
@@ -633,7 +747,9 @@ class IssueIdentifier:
                     raise IssueIdentifierNetworkError from e
                 self._user_canceled(functools.partial(self.progress_callback, progress, len(issues), data))
                 self._user_canceled()
-                remote[key] = self.calculate_hash(data, kind=kind) if data else None
+                # Hash the cover both ways now, so it isn't fetched again to confirm the match.
+                for each in dict.fromkeys((kind, "phash")):
+                    remote[url, each] = self.calculate_hash(data, kind=each) if data else None
             return remote[key]
 
         try:

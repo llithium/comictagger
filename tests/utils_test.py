@@ -183,12 +183,36 @@ titles = [
     (("batmans grave", "The Batman's Grave"), True),
     (("batman grave", "The Batman's Grave"), True),
     (("bats grave", "The Batman's Grave"), False),
+    (("Batman - Year One", "Batman: Year One"), True),
+    (("SupermanGen 13", "Superman/Gen 13"), True),
+    (("The", "???"), False),
+    (("Saga", "Sagas of the North"), False),
 ]
 
 
 @pytest.mark.parametrize("value, result", titles)
 def test_titles_match(value, result):
     assert comicapi.utils.titles_match(value[0], value[1]) == result
+
+
+def test_same_title_ignores_only_punctuation_case_accents_and_articles():
+    assert comicapi.utils.same_title("The Batman's Grave", "batmans grave")
+    assert comicapi.utils.same_title("X-Men", "X Men")
+    assert not comicapi.utils.same_title("Gen 13", "Gen 14")
+    assert not comicapi.utils.same_title("", "")
+
+
+@pytest.mark.parametrize(
+    "title, expected",
+    [
+        ("SupermanGen 13", "Superman Gen 13"),
+        ("Danger GirlG.I. Joe", "Danger Girl G.I. Joe"),
+        ("X-Men", "X-Men"),
+        ("JLA", "JLA"),
+    ],
+)
+def test_split_joined_words(title, expected):
+    assert comicapi.utils.split_joined_words(title) == expected
 
 
 titles_2 = [

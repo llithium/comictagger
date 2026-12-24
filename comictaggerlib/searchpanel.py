@@ -122,6 +122,7 @@ class SearchPanel(QtWidgets.QWidget):
         self.config: ct_ns | None = None
         self.talker: ComicTalker | None = None
         self.year: int | None = None
+        self.series_year: int | None = None
         self.series: list[ComicSeries] = []
         self._found: list[ComicSeries] = []  # every result, before the publisher filter
         self._hidden = 0  # results the publisher filter is hiding
@@ -248,12 +249,14 @@ class SearchPanel(QtWidgets.QWidget):
         config: ct_ns,
         talker: ComicTalker,
         literal: bool = False,
+        series_year: int | None = None,
     ) -> None:
         """Fill the query from what's known about the archive and search right away."""
         self.literal = literal
         self.config = config
         self.talker = talker
         self.year = year
+        self.series_year = series_year
         self.leSeries.setText(series_name)
         self.leIssue.setText(issue_number)
         self.cbxPublisherFilter.blockSignals(True)
@@ -365,6 +368,7 @@ class SearchPanel(QtWidgets.QWidget):
                 self.year,
                 sort_by_year=self.config.Issue_Identifier__sort_series_by_year,
                 exact_matches_first=self.config.Issue_Identifier__exact_series_matches_first,
+                series_year=self.series_year,
             )
         self._found = series
         self._show_series()

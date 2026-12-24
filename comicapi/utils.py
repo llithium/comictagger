@@ -23,6 +23,7 @@ import logging
 import os
 import pathlib
 import platform
+import re
 import sys
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -271,6 +272,13 @@ def parse_filename(
     )
     if not filename:
         return fni
+    # macOS can hand out names with accents as separate characters, which the parsers would split words at
+    filename = unicodedata.normalize("NFC", filename)
+
+    library_info = filenameparser.parse_library_name(filename)
+    if library_info is not None:
+        return library_info
+
     if split_words:
         import wordninja
 
@@ -603,13 +611,39 @@ def sanitize_title(text: str, basic: bool = False) -> str:
     return text
 
 
+@lru_cache(maxsize=4096)
+def title_key(title: str) -> str:
+    """The words of a title that matter when comparing it: no case, accents, punctuation or articles."""
+    return remove_articles(sanitize_title(title).replace("-", " "))
+
+
+def same_title(first: str, second: str) -> bool:
+    """True when two titles differ only in case, accents, punctuation, spacing or articles."""
+    first, second = title_key(first), title_key(second)
+    # Filenames can't hold a "/", so "Superman/Gen 13" is often written "SupermanGen 13"
+    return bool(first) and first.replace(" ", "") == second.replace(" ", "")
+
+
+def split_joined_words(title: str) -> str:
+    """Separate words that ran together, e.g. "SupermanGen 13" to "Superman Gen 13"."""
+    return re.sub(r"(?<=[^\W\d_A-Z])(?=[A-Z](?:\.|[^\W\d_A-Z]))", " ", title)
+
+
 def titles_match(search_title: str, record_title: str, threshold: int = 90) -> bool:
+    if same_title(search_title, record_title):
+        return True
+    if _titles_similar(sanitize_title(search_title), sanitize_title(record_title), threshold):
+        return True
+    # Titles written with different punctuation ("Batman - Year One", "Batman: Year One") are closer as plain words
+    search_key, record_key = title_key(search_title), title_key(record_title)
+    return bool(search_key and record_key) and _titles_similar(search_key, record_key, threshold)
+
+
+def _titles_similar(search_title: str, record_title: str, threshold: int) -> bool:
     log_msg = "search title: %s ; record title: %s ; ratio: %d ; match threshold: %d"
     thresh = threshold / 100
 
-    sanitized_search = sanitize_title(search_title)
-    sanitized_record = sanitize_title(record_title)
-    s = difflib.SequenceMatcher(None, sanitized_search, sanitized_record)
+    s = difflib.SequenceMatcher(None, search_title, record_title)
 
     ratio = s.real_quick_ratio()
     if ratio < thresh:
@@ -786,6 +820,9 @@ __all__ = (
     "split_urls",
     "remove_articles",
     "sanitize_title",
+    "title_key",
+    "same_title",
+    "split_joined_words",
     "titles_match",
     "unique_file",
     "parse_version",

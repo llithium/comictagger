@@ -239,3 +239,81 @@ def test_fetch_issue_data(comicvine_api, series_id, issue_number, expected):
     results = comicvine_api._fetch_issue_data(series_id, issue_number, on_rate_limit=None)
     results.notes = None
     assert results == expected
+
+
+def series_run(comicvine_api, monkeypatch, issue_count):
+    """A talker that knows one series from a search and serves its issues, recording each request's filter."""
+    record = {"id": 7, "name": "Saga", "start_year": "2012", "count_of_issues": issue_count, "deck": "Volume 2"}
+    comicvine_api.cacher().add_search_results(
+        comicvine_api.id, "saga", [Series(id="7", data=json.dumps(record).encode())], False
+    )
+    issues = [
+        {
+            "id": 100 + n,
+            "volume": {"id": 7, "name": "Saga"},
+            "issue_number": str(n),
+            "cover_date": f"{2012 + n // 12}-1-1",
+        }
+        for n in range(1, issue_count + 1)
+    ]
+    requests_made = []
+
+    def answer(url, params, *, on_rate_limit):
+        assert url.endswith("/issues/"), f"unexpected request: {url}"
+        requests_made.append(params["filter"])
+        filters = dict(part.split(":", 1) for part in params["filter"].split(","))
+        found = [i for i in issues if filters.get("issue_number", i["issue_number"]) == i["issue_number"]]
+        offset = params.get("offset", 0)
+        page = found[offset : offset + 100]
+        return {
+            "results": page,
+            "number_of_page_results": len(page),
+            "number_of_total_results": len(found),
+            "offset": offset,
+        }
+
+    monkeypatch.setattr(comicvine_api, "_get_cv_content", answer)
+    return requests_made
+
+
+def test_candidates_use_the_series_from_the_search(comicvine_api, monkeypatch):
+    series_run(comicvine_api, monkeypatch, 5)
+
+    (found,) = comicvine_api.fetch_issues_by_series_issue_num_and_year(["7"], "3", 2012)
+
+    assert (found.issue, found.series, found.series_start_year, found.volume) == ("3", "Saga", 2012, 2)
+
+
+def test_a_run_of_one_series_is_listed_once(comicvine_api, monkeypatch):
+    requests_made = series_run(comicvine_api, monkeypatch, 60)
+
+    for number in range(1, 31):
+        (found,) = comicvine_api.fetch_issues_by_series_issue_num_and_year(["7"], str(number), None)
+        assert found.issue == str(number)
+    assert comicvine_api.fetch_issues_by_series_issue_num_and_year(["7"], "61", None) == []
+
+    assert requests_made == ["volume:7,issue_number:1", "volume:7"]
+
+
+def test_a_long_series_is_listed_only_when_it_pays_off(comicvine_api, monkeypatch):
+    requests_made = series_run(comicvine_api, monkeypatch, 250)
+
+    for number in range(1, 11):
+        assert comicvine_api.fetch_issues_by_series_issue_num_and_year(["7"], str(number), None)
+
+    # Three single lookups cost as much as the three pages of the whole list
+    assert requests_made == [*(f"volume:7,issue_number:{n}" for n in (1, 2, 3)), *["volume:7"] * 3]
+
+
+def test_search_drops_dashes_standing_alone(comicvine_api, monkeypatch):
+    queries = []
+
+    def answer(url, params, *, on_rate_limit):
+        queries.append(params["query"])
+        return {"results": [], "number_of_page_results": 0, "number_of_total_results": 0}
+
+    monkeypatch.setattr(comicvine_api, "_get_cv_content", answer)
+    comicvine_api.search_for_series("Lady Death - Pirate Queen")
+    comicvine_api.search_for_series("X-Men")
+
+    assert queries == ["lady death pirate queen", "x-men"]

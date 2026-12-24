@@ -114,7 +114,10 @@ class AutoTagThread(QtCore.QThread):  # TODO: re-check thread semantics. Specifi
             md.series = self.series_override
         query_md = md.copy()
         if not query_md.issue and not query_md.is_empty:
-            query_md.issue = "1" if self.config.Auto_Tag__assume_issue_one else utils.xlate(query_md.volume)
+            if self.config.Auto_Tag__assume_issue_one:
+                query_md.issue = "1"
+            elif query_md.volume is not None and query_md.volume < 1900:  # larger ones are years ("Batman v2011")
+                query_md.issue = utils.xlate(query_md.volume)
 
         def on_progress(x: int, y: int, image: bytes) -> None:
             self.check_canceled()
