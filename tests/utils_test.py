@@ -304,3 +304,11 @@ def test_os_sorted_builds_its_sort_key_once(monkeypatch):
         assert len(calls) == 1
     finally:
         comicapi.utils._os_sort_key.cache_clear()
+
+
+def test_title_closeness():
+    closeness = comicapi.utils.title_closeness
+    assert closeness("Gen31", "Gen 13") >= 70
+    assert closeness("Image Comics Gen13", "Gen 13") == closeness("Tigress", "Tigress Island") == 70
+    assert closeness("Batman", "Superman") < 70
+    assert closeness("???", "Batman") == 0

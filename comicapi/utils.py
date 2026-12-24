@@ -626,6 +626,16 @@ def same_title(first: str, second: str) -> bool:
     return bool(first) and first.replace(" ", "") == second.replace(" ", "")
 
 
+def title_closeness(first: str, second: str) -> int:
+    """How alike two titles are in percent, counting one that has all the words of the other as at least 70."""
+    first, second = title_key(split_joined_words(first)), title_key(split_joined_words(second))
+    if not first or not second:
+        return 0
+    words, other_words = set(first.split()), set(second.split())
+    ratio = round(difflib.SequenceMatcher(None, first, second).ratio() * 100)
+    return max(ratio, 70) if words <= other_words or other_words <= words else ratio
+
+
 def split_joined_words(title: str) -> str:
     """Separate words and numbers that ran together, e.g. "SupermanGen13" to "Superman Gen 13"."""
     title = re.sub(r"(?<=[^\W\d_A-Z])(?=[A-Z](?:\.|[^\W\d_A-Z]))", " ", title)
@@ -825,6 +835,7 @@ __all__ = (
     "sanitize_title",
     "title_key",
     "same_title",
+    "title_closeness",
     "split_joined_words",
     "titles_match",
     "unique_file",

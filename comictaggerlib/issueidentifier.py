@@ -67,6 +67,10 @@ PHASH_CONFIRM = 20
 # Covers this close are the same art, so other evidence can choose between them.
 SAME_ART_SCORE = 8
 
+# When no title fits, titles this close (in percent) are compared too, but only this many series.
+LOOSE_TITLE_THRESH = 70
+LOOSE_TITLE_SERIES = 20
+
 
 def _covers_to_fetch(covers: Iterable[ImageHash | None]) -> list[str]:
     """URLs of covers that have to be downloaded and hashed (the source didn't send a hash)."""
@@ -86,7 +90,7 @@ class Result(Enum):
     single_bad_cover_score = auto()
     multiple_bad_cover_scores = auto()
     multiple_good_matches = auto()
-    good_match_wrong_year = auto()
+    doubtful_good_match = auto()
 
 
 @dataclasses.dataclass
@@ -195,7 +199,7 @@ class IssueIdentifier:
         issues: list[tuple[ComicSeries, GenericMetadata]] = []
         final_cover_matching: list[IssueResult] = []
         full: list[IssueResult] = []
-        wrong_year = False
+        doubtful = False
         try:
             for search in self._searches(terms, issues):
                 seen = {issue.issue_id for _, issue in issues}
@@ -208,20 +212,18 @@ class IssueIdentifier:
                     terms = search
                     break
             else:
-                if terms["year"] is not None and (
-                    matches := self._match_other_years(terms, images, extra_images, issues)
-                ):
+                matches, doubtful = self._search_loosely(terms, images, extra_images, issues)
+                if matches:
                     final_cover_matching = full = matches
-                    wrong_year = True
         except IssueIdentifierNetworkError:
             return Result.fetch_data_failure, []
         final_cover_matching = self._filter_tpb(md, final_cover_matching, ca.get_number_of_pages())
         final_cover_matching = self._prefer_best_evidence(terms, final_cover_matching)
-        if wrong_year:
-            self.log_msg(f"The cover matches, but the issue isn't from {terms['year']}:")
+        if doubtful:
+            self.log_msg("The cover matches, but the title or year doesn't:")
             for match_item in final_cover_matching:
                 self._print_match(match_item)
-            return Result.good_match_wrong_year, final_cover_matching
+            return Result.doubtful_good_match, final_cover_matching
 
         best_score = 0
         if final_cover_matching:
@@ -271,31 +273,57 @@ class IssueIdentifier:
             self.log_msg(f"No good match in a series from {series_year}. Trying series from other years.")
             yield {**terms, "series_year": None}
 
+        year = terms["year"]
+        number_is_year = re.fullmatch(r"(19|20)\d\d", terms["issue_number"]) is not None
+        if number_is_year:
+            year = int(terms["issue_number"])
+
         # Many annuals are listed as a series for each year, such as "Gen 13 Annual 1999" with only an issue 1
         if "annual" in utils.title_key(terms["series"]).split():
-            year = terms["year"]
-            if re.fullmatch(r"(19|20)\d\d", terms["issue_number"]):
-                year = int(terms["issue_number"])
             if year is not None and not terms["series"].endswith(str(year)):
                 self.log_msg(f"No good match in a series of annuals. Trying the annual of {year}.")
                 yield {**terms, "series": f"{terms['series']} {year}", "issue_number": "1", "year": year}
+        elif number_is_year and terms["year"] is None:
+            self.log_msg(f"No issue #{year}. Trying it as the year of a one-shot.")
+            yield {**terms, "issue_number": "", "year": year}
 
-    def _match_other_years(
+    def _search_loosely(
         self,
         terms: SearchKeys,
         images: list[tuple[str, Image.Image]],
         extra_images: Callable[[], list[tuple[str, Image.Image]]],
         known: list[tuple[ComicSeries, GenericMetadata]],
-    ) -> list[IssueResult]:
-        """Issues from other years with the same cover art, in case the year in the filename is wrong."""
-        self.log_msg(f"No good match from {terms['year']}. Trying issues from other years.")
+    ) -> tuple[list[IssueResult], bool]:
+        """Issues with the same cover art, in case the title or year in the filename is wrong.
+
+        Reprints share their covers, so unless the year is right the match is doubtful (the second value returned).
+        """
         seen = {issue.issue_id for _, issue in known}
-        search: SearchKeys = {**terms, "year": None}
-        issues = [each for each in self._search_for_issues(search) if each[1].issue_id not in seen]
-        if not issues:
-            return []
-        matches, _ = self._cover_matching(images, extra_images, issues)
-        return [match for match in matches if match.distance <= SAME_ART_SCORE]
+
+        def same_art(search: SearchKeys, *, loose_title: bool) -> list[IssueResult]:
+            issues = [
+                each
+                for each in self._search_for_issues(search, loose_title=loose_title)
+                if each[1].issue_id not in seen
+            ]
+            seen.update(issue.issue_id for _, issue in issues)
+            matches = self._cover_matching(images, extra_images, issues)[0] if issues else []
+            return [match for match in matches if match.distance <= SAME_ART_SCORE]
+
+        self.log_msg(f"No good match for {terms['series']}. Trying similar titles.")
+        if matches := same_art(terms, loose_title=True):
+            year, series_year = terms["year"], terms["series_year"]
+            right_year = all(
+                (year is not None and match.md.year in (year, year + 1))
+                or (series_year is not None and match.series.start_year == series_year)
+                for match in matches
+            )
+            return matches, not right_year
+
+        if terms["year"] is not None:
+            self.log_msg(f"No good match from {terms['year']}. Trying issues from other years.")
+            matches = same_art({**terms, "year": None}, loose_title=False)
+        return matches, bool(matches)
 
     def _has_good_match(self, matches: list[IssueResult]) -> bool:
         return bool(matches) and matches[0].distance < self.min_score_thresh
@@ -524,7 +552,9 @@ class IssueIdentifier:
 
         self.log_msg(f"Searching for {keys['series']} #{keys['issue_number'] or '1'} ...")
 
-    def _filter_series(self, terms: SearchKeys, search_results: list[ComicSeries]) -> list[ComicSeries]:
+    def _filter_series(
+        self, terms: SearchKeys, search_results: list[ComicSeries], *, loose_title: bool = False
+    ) -> list[ComicSeries]:
         assert terms["series"]
 
         filtered_results = []
@@ -539,7 +569,9 @@ class IssueIdentifier:
                     date_approved = False
 
             for name in [item.name, *item.aliases]:
-                if utils.titles_match(terms["series"], name, self.series_match_thresh):
+                if utils.titles_match(terms["series"], name, self.series_match_thresh) or (
+                    loose_title and utils.title_closeness(terms["series"], name) >= LOOSE_TITLE_THRESH
+                ):
                     length_approved = True
                     break
             # without an issue number only a series with a single issue can be told apart
@@ -560,6 +592,9 @@ class IssueIdentifier:
                     publisher_approved,
                     date_approved,
                 )
+        if loose_title:
+            filtered_results.sort(key=lambda item: utils.title_closeness(terms["series"], item.name), reverse=True)
+            return filtered_results[:LOOSE_TITLE_SERIES]
         return filtered_results
 
     def _match_covers(
@@ -597,7 +632,7 @@ class IssueIdentifier:
             )
         )
 
-    def _search_for_series(self, terms: SearchKeys) -> list[ComicSeries]:
+    def _search_for_series(self, terms: SearchKeys, *, loose_title: bool = False) -> list[ComicSeries]:
         try:
             search_results = self.talker.search_for_series(
                 terms["series"],
@@ -609,10 +644,12 @@ class IssueIdentifier:
             self.log_msg(f"Error searching for series.\n{e}")
             raise IssueIdentifierNetworkError from e
 
-        return self._filter_series(terms, search_results) if search_results else []
+        return self._filter_series(terms, search_results, loose_title=loose_title) if search_results else []
 
-    def _search_for_issues(self, terms: SearchKeys) -> list[tuple[ComicSeries, GenericMetadata]]:
-        filtered_series = self._search_for_series(terms)
+    def _search_for_issues(
+        self, terms: SearchKeys, *, loose_title: bool = False
+    ) -> list[tuple[ComicSeries, GenericMetadata]]:
+        filtered_series = self._search_for_series(terms, loose_title=loose_title)
 
         # The series' year picks out the right one of many series with the same name. Its issues can be from any later
         # year, so the issue's own year has nothing to add.

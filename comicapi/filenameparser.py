@@ -135,7 +135,7 @@ class FileNameParser:
             word_list = word_list[1:]
         else:
             # only one word? Check to see if there is a digit, if so use it as the issue number and the series
-            if any(char.isnumeric() for char in word_list[0][0]):
+            if re.match(r"#|\W*\d", word_list[0][0]):
                 issue = word_list[0][0].removeprefix("#")
             return issue, word_list[0][1], word_list[0][2]
 
@@ -356,12 +356,12 @@ file_notes = re.compile(
     rf"(?<=[\d)\]])[\s_-]+({file_note}(?:[\s_-]+{file_note})*)(?=\s*(?:[(\[]|$))",
     re.IGNORECASE,
 )
-bare_year = re.compile(r"(?<=\d)[\s_]+((?:19[3-9]|20[0-4])\d)(?=[\s_]*(?:[(\[]|$))")
+bare_year = re.compile(r"(?:(?<=\d)|(?<=\d[A-Za-z]))[\s_]+((?:19[3-9]|20[0-4])\d)(?=[\s_]*(?:[(\[]|$))")
 issue_word = re.compile(r"(?<=[\s_])(?:issue[\s_]*|no\.[\s_]*)#?(?=\d)", re.IGNORECASE)
 number_after_volume = re.compile(
     r"(?<=[\s_])(v(?:ol(?:ume)?)?\.?\s?\d{1,3}[\s_]+)(?=\d{1,3}(?:\.\d)?[\s_])", re.IGNORECASE
 )
-padded_number = re.compile(r"(?:(?<=[\s_])|(?<=\w)-)(?=0\d{1,2}(?:\.\d)?(?:[\s_]|$))")
+padded_number = re.compile(r"(?:(?<=[\s_])|(?<=\w)-)(?=0\d{1,2}(?:\.\d|[A-Za-z])?(?:[\s_]|$))")
 
 
 def tidy_filename(filename: str) -> str:

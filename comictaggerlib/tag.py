@@ -75,7 +75,7 @@ def identify_comic(
         online_results=matches,
         tags_read=tags_read,
     )
-    if result in (IIResult.multiple_bad_cover_scores, IIResult.good_match_wrong_year) or (
+    if result in (IIResult.multiple_bad_cover_scores, IIResult.doubtful_good_match) or (
         result == IIResult.single_bad_cover_score and not config.Auto_Tag__save_on_low_confidence
     ):
         res.match_status = MatchStatus.low_confidence_match

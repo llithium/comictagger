@@ -131,6 +131,7 @@ untidy_names = [
     ("Gen13 v1 012 (1996) copy 2.cbr", "Gen13", "12", "1996"),
     ("Gen13 v1 012-fixed (1996).cbr", "Gen13", "12", "1996"),
     ("[Image] Gen13 012 (1996).cbr", "Gen13", "12", "1996"),
+    ("Gen13.013B.1996.cbr", "Gen13", "13B", "1996"),
     # Numbers that belong to the title stay there
     ("Spider-Man 2099 012.cbz", "Spider-Man 2099", "12", ""),
     ("Wonder Woman 1984 001 (2020).cbz", "Wonder Woman 1984", "1", "2020"),
@@ -155,3 +156,8 @@ def test_names_without_a_hidden_issue_number_are_left_alone(filename):
 def test_year_is_not_taken_for_the_issue_number():
     parsed = comicapi.utils.parse_filename("Tigress Island TPB (2026).cbr")
     assert (parsed["series"], parsed["issue"], parsed["year"]) == ("Tigress Island", "", "2026")
+
+
+def test_a_number_in_the_only_word_is_not_the_issue():
+    parsed = comicapi.utils.parse_filename("Gen13 (1996).cbr")
+    assert (parsed["series"], parsed["issue"], parsed["year"]) == ("Gen13", "", "1996")

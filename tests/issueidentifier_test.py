@@ -252,7 +252,7 @@ def test_matching_respects_candidate_hash_kind(identifier, cbz, monkeypatch):
         candidate("unrelated", comicapi.genericmetadata.ImageHash(Hash=wrong_ahash, Kind="ahash", URL="")),
         candidate("matching", comicapi.genericmetadata.ImageHash(Hash=matching_phash, Kind="phash", URL="")),
     ]
-    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms: candidates)
+    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms, **kwargs: candidates)
 
     result, matches = identifier.identify(cbz, cbz.read_tags("cr"))
 
@@ -274,7 +274,9 @@ def test_alternate_cover_order_preserves_exact_match_and_keeps_close_candidates(
     best_issue._alternate_images = [downloaded, exact] if remote_first else [exact, downloaded]
     close_issue._alternate_images = [comicapi.genericmetadata.ImageHash(Hash=0b111, Kind="ahash", URL="")]
     monkeypatch.setattr(
-        identifier, "_search_for_issues", lambda terms: [(best_series, best_issue), (close_series, close_issue)]
+        identifier,
+        "_search_for_issues",
+        lambda terms, **kwargs: [(best_series, best_issue), (close_series, close_issue)],
     )
     monkeypatch.setattr(comictaggerlib.issueidentifier.ImageFetcher, "fetch", Mock(return_value=b"downloaded"))
     monkeypatch.setattr(identifier, "calculate_hash", lambda data=b"", **kwargs: 0xFF if data else 0)
@@ -289,7 +291,9 @@ def test_identification_reuses_remote_hashes_only_within_the_run(identifier, cbz
     fetch = Mock(return_value=cbz.get_page(0))
     monkeypatch.setattr(comictaggerlib.issueidentifier.ImageFetcher, "fetch", fetch)
     cover = comicapi.genericmetadata.ImageHash(Hash=0, Kind="", URL="https://example.com/cover.png")
-    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms: [candidate("1", cover), candidate("2", cover)])
+    monkeypatch.setattr(
+        identifier, "_search_for_issues", lambda terms, **kwargs: [candidate("1", cover), candidate("2", cover)]
+    )
 
     for run in (1, 2):
         result, matches = identifier.identify(cbz, cbz.read_tags("cr"))
@@ -302,7 +306,7 @@ def test_cover_network_failure_is_reported_at_identification_boundary(identifier
     fetch = Mock(side_effect=comictaggerlib.issueidentifier.ImageFetcherException("no connection"))
     monkeypatch.setattr(comictaggerlib.issueidentifier.ImageFetcher, "fetch", fetch)
     cover = comicapi.genericmetadata.ImageHash(Hash=0, Kind="", URL="https://example.com/cover.png")
-    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms: [candidate("1", cover)])
+    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms, **kwargs: [candidate("1", cover)])
 
     assert identifier.identify(cbz, cbz.read_tags("cr")) == (
         comictaggerlib.issueidentifier.Result.fetch_data_failure,
@@ -315,7 +319,7 @@ def test_alternate_cover_download_failure_preserves_primary_match(identifier, cb
     alternate_url = "https://example.com/alternate.png"
     series, issue = candidate("primary", comicapi.genericmetadata.ImageHash(Hash=(1 << 64) - 1, Kind="ahash", URL=""))
     issue._alternate_images = [comicapi.genericmetadata.ImageHash(Hash=0, Kind="", URL=alternate_url)]
-    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms: [(series, issue)])
+    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms, **kwargs: [(series, issue)])
     monkeypatch.setattr(identifier, "calculate_hash", lambda **kwargs: 0)
 
     def fail_download(fetcher, url):
@@ -338,7 +342,7 @@ def test_alternate_cover_download_failure_preserves_primary_match(identifier, cb
 def test_cancellation_after_cover_download_propagates(identifier, cbz, monkeypatch):
     monkeypatch.setattr(comictaggerlib.issueidentifier.ImageFetcher, "fetch", Mock(return_value=cbz.get_page(0)))
     cover = comicapi.genericmetadata.ImageHash(Hash=0, Kind="", URL="https://example.com/cover.png")
-    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms: [candidate("1", cover)])
+    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms, **kwargs: [candidate("1", cover)])
 
     def cancel_after_download(current, total, image):
         if image:
@@ -373,7 +377,7 @@ def test_candidate_covers_download_side_by_side(identifier, cbz, monkeypatch):
         candidate(str(n), comicapi.genericmetadata.ImageHash(Hash=0, Kind="", URL=f"https://example.com/{n}.jpg"))
         for n in range(3)
     ]
-    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms: candidates)
+    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms, **kwargs: candidates)
 
     result, matches = identifier.identify(cbz, cbz.read_tags("cr"))
 
@@ -469,14 +473,32 @@ def test_the_annual_of_a_year_can_be_its_own_series(identify):
         assert identify(talker, series="Gen13 Annual", issue=issue, year=year) == (Found.single_good_match, ["1999"])
 
 
+def test_a_year_read_as_the_issue_number_finds_a_one_shot(identify):
+    talker = FakeTalker(entry("1", "Tigress Island", 2026, 2026, GOOD, count=1))
+    assert identify(talker, series="Tigress Island", issue="2026") == (Found.single_good_match, ["1"])
+
+
 def test_an_issue_from_another_year_is_left_for_review(identify):
     talker = FakeTalker(entry("1", "Saga", 2012, 2012, GOOD))
-    assert identify(talker, series="Saga", issue="1", year=2019) == (Found.good_match_wrong_year, ["1"])
+    assert identify(talker, series="Saga", issue="1", year=2019) == (Found.doubtful_good_match, ["1"])
 
 
 def test_an_issue_from_another_year_needs_the_same_cover(identify):
     talker = FakeTalker(entry("1", "Saga", 2012, 2012, BAD))
     assert identify(talker, series="Saga", issue="1", year=2019) == (Found.no_matches, [])
+
+
+def test_a_misspelled_title_is_settled_by_the_cover_and_year(identify):
+    talker = FakeTalker(entry("right", "Gen 13", 1995, 1996, GOOD), entry("other", "Gen", 1995, 1996, BAD))
+    assert identify(talker, series="Gen31", issue="1", year=1996) == (Found.single_good_match, ["right"])
+    assert identify(talker, series="Gen31", issue="1", series_start_year=1995) == (Found.single_good_match, ["right"])
+    # A reprint has the same cover, so without the year the user decides
+    assert identify(talker, series="Gen31", issue="1") == (Found.doubtful_good_match, ["right"])
+
+
+def test_a_misspelled_title_needs_the_same_cover(identify):
+    talker = FakeTalker(entry("1", "Gen 13", 1995, 1996, 0b1111111111))
+    assert identify(talker, series="Gen31", issue="1", year=1996) == (Found.no_matches, [])
 
 
 def test_a_guessed_issue_number_prefers_the_series_of_one(identify, identifier):
@@ -543,7 +565,7 @@ def test_unrelated_downloaded_cover_is_not_a_good_match(identifier, cbz, monkeyp
         identifier, "calculate_hash", lambda data=b"", image=None, *, kind: BAD if data and kind == "phash" else GOOD
     )
     cover = comicapi.genericmetadata.ImageHash(Hash=0, Kind="", URL="https://example.com/cover.png")
-    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms: [candidate("1", cover)])
+    monkeypatch.setattr(identifier, "_search_for_issues", lambda terms, **kwargs: [candidate("1", cover)])
 
     result, matches = identifier.identify(cbz, cbz.read_tags("cr"))
 
