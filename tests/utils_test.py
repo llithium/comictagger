@@ -206,6 +206,9 @@ def test_same_title_ignores_only_punctuation_case_accents_and_articles():
     "title, expected",
     [
         ("SupermanGen 13", "Superman Gen 13"),
+        ("Gen13", "Gen 13"),
+        ("2000AD", "2000 AD"),
+        ("The 1st Issue", "The 1st Issue"),
         ("Danger GirlG.I. Joe", "Danger Girl G.I. Joe"),
         ("X-Men", "X-Men"),
         ("JLA", "JLA"),

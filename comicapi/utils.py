@@ -279,6 +279,8 @@ def parse_filename(
     if library_info is not None:
         return library_info
 
+    filename = filenameparser.tidy_filename(filename)
+
     if split_words:
         import wordninja
 
@@ -625,8 +627,9 @@ def same_title(first: str, second: str) -> bool:
 
 
 def split_joined_words(title: str) -> str:
-    """Separate words that ran together, e.g. "SupermanGen 13" to "Superman Gen 13"."""
-    return re.sub(r"(?<=[^\W\d_A-Z])(?=[A-Z](?:\.|[^\W\d_A-Z]))", " ", title)
+    """Separate words and numbers that ran together, e.g. "SupermanGen13" to "Superman Gen 13"."""
+    title = re.sub(r"(?<=[^\W\d_A-Z])(?=[A-Z](?:\.|[^\W\d_A-Z]))", " ", title)
+    return re.sub(r"(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[A-Z]{2})", " ", title)
 
 
 def titles_match(search_title: str, record_title: str, threshold: int = 90) -> bool:

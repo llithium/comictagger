@@ -302,6 +302,10 @@ class ComicVineTalker(ComicTalker):
             words = utils.sanitize_title(series_name).split()
             search_series_name = " ".join(word for word in words if word.strip("-"))
         cache_key = f"{series_match_thresh}\0{series_name}"
+        # Comic Vine's search takes "Gen13" and "Gen 13" for different words, and lists series under both
+        separated = series_name if literal else utils.split_joined_words(series_name)
+        if separated != series_name:
+            cache_key += f"\0{separated}"
 
         logger.info("%s searching: %s", self.name, search_series_name)
 
@@ -389,6 +393,12 @@ class ComicVineTalker(ComicTalker):
 
             if callback is not None:
                 callback(current_result_count, total_result_count)
+
+        if separated != series_name:
+            seen = {record["id"] for record in search_results}
+            params |= {"query": utils.sanitize_title(separated), "page": 1}
+            cv_response = self._get_cv_content(urljoin(self.api_url, "search/"), params, on_rate_limit=on_rate_limit)
+            search_results.extend(record for record in cv_response["results"] if record["id"] not in seen)
 
         if not literal:
             cvc.add_search_results(self.id, cache_key, [self._series_record(item) for item in search_results], False)

@@ -209,8 +209,12 @@ class FileNameParser:
         # search for volume number
         match = re.search(r"(.+)" + self.volume_regex + r"(\d+)", series, re.IGNORECASE)
         if match:
+            # An annual is a series of its own, "Gen13 v1 Annual 02" isn't issue 2 of Gen13
+            annual = re.search(r"\bannual\b", series[match.end() :], re.IGNORECASE)
             series = match.group(1)
             volume = match.group(2)
+            if annual:
+                series = f"{series.strip()} {annual.group()}"
         if self.volume:
             volume = self.volume
 
@@ -297,7 +301,7 @@ class FileNameParser:
         self.issue, issue_start, issue_end = self.get_issue_number(filename)
         self.series, self.volume = self.get_series_name(filename, issue_start)
 
-        if self.issue == "":
+        if self.issue == "" and not re.fullmatch(r"(19|20)\d\d", self.volume):  # that's a year
             self.issue = self.volume
 
         # provides proper value when the filename doesn't have a issue number
@@ -343,6 +347,52 @@ library_name = re.compile(
     r"(?: Issue (?P<issue>-?[^\s()]+)| (?P<format>TPB|OS|One-Shot|HC|Hard-Cover|Omnibus))?"
 )
 library_formats = {"OS": "One-Shot", "HC": "Hard-Cover"}
+
+
+bracketed = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+# Words that say something about the file, not the comic, when they follow the issue number or year
+file_note = r"(?:c2c|no[ -]?ads|fixed|repack|copy(?: \d+)?)"
+file_notes = re.compile(
+    rf"(?<=[\d)\]])[\s_-]+({file_note}(?:[\s_-]+{file_note})*)(?=\s*(?:[(\[]|$))",
+    re.IGNORECASE,
+)
+bare_year = re.compile(r"(?<=\d)[\s_]+((?:19[3-9]|20[0-4])\d)(?=[\s_]*(?:[(\[]|$))")
+issue_word = re.compile(r"(?<=[\s_])(?:issue[\s_]*|no\.[\s_]*)#?(?=\d)", re.IGNORECASE)
+number_after_volume = re.compile(
+    r"(?<=[\s_])(v(?:ol(?:ume)?)?\.?\s?\d{1,3}[\s_]+)(?=\d{1,3}(?:\.\d)?[\s_])", re.IGNORECASE
+)
+padded_number = re.compile(r"(?:(?<=[\s_])|(?<=\w)-)(?=0\d{1,2}(?:\.\d)?(?:[\s_]|$))")
+
+
+def tidy_filename(filename: str) -> str:
+    """Rewrite the parts of an untidy name that hide the issue number or year from the parsers.
+
+    "Gen13.v1.012.(1996) copy" becomes "Gen13 v1 #012 (1996) (copy)".
+    """
+    stem, ext = os.path.splitext(filename)
+    # Dots instead of spaces, but not the dots of "S.H.I.E.L.D."
+    if not re.search(r"[\s_]", stem) and stem.count(".") > 1 and not re.search(r"(?:\b[^\W\d]\.){2}", stem):
+        stem = stem.replace(".", " ")
+    stem = re.sub(r"^\s*\[[^\[\]]*\][\s_]*(?=[^\s_(\[])", "", stem)  # a group or publisher in front of the series
+    stem = file_notes.sub(r" (\1)", stem)
+    stem = bare_year.sub(r" (\1)", stem)
+    stem = issue_word.sub("#", stem)
+
+    # Mark the issue number when it's clear which one it is, since it may be followed by the issue's title
+    outside = bracketed.sub(lambda match: " " * len(match.group()), stem)
+    if "#" not in outside and "--" not in outside and "__" not in outside:
+        words = outside.replace("_", " ").split()
+        marks = list(number_after_volume.finditer(outside)) or [
+            mark
+            for mark in padded_number.finditer(outside)
+            if not re.search(r"\bv(?:ol(?:ume)?)?\.?\s?$", outside[: mark.start()], re.IGNORECASE)
+        ]
+        last_word_is_number = words and words[-1].isdecimal()
+        if len(marks) == 1 and (not last_word_is_number or outside[marks[0].end() :].split() == words[-1:]):
+            start, end = marks[0].span()
+            before = f"{stem[:start]} " if marks[0].group() == "-" else stem[:end]
+            stem = f"{before}#{stem[end:]}"
+    return stem + ext
 
 
 def parse_library_name(filename: str) -> FilenameInfo | None:

@@ -318,6 +318,8 @@ class GenericMetadata:
 
     def get_archive_page_index(self, pagenum: int) -> int:
         """convert the displayed page number to the page index of the file in the archive"""
+        if not self.pages:  # an untagged comic is shown in archive order
+            return pagenum
         if pagenum < len(self.pages):
             return int(sorted(self.pages, key=lambda p: p.display_index)[pagenum].archive_index)
 

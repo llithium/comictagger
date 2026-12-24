@@ -116,3 +116,42 @@ def test_library_name_sets_the_series_start_year(tmp_path):
     metadata = archive.metadata_from_filename()
     assert metadata.series_start_year == 1940
     assert metadata.year is None
+
+
+untidy_names = [
+    ("Gen13-012.cbr", "Gen13", "12", ""),
+    ("Gen13 012 1996.cbr", "Gen13", "12", "1996"),
+    ("Gen13 Issue 12.cbr", "Gen13", "12", ""),
+    ("Gen13 No. 12.cbr", "Gen13", "12", ""),
+    ("gen.13.012.cbr", "gen 13", "12", ""),
+    ("Gen13.v1.012.(1996).cbr", "Gen13", "12", "1996"),
+    ("Gen 13 - 012 - Magical Drama Queen (1996).cbr", "Gen 13", "12", "1996"),
+    ("Gen13 v1 012 Magical Drama Queen (1996).cbr", "Gen13", "12", "1996"),
+    ("Gen13 v1 012 copy.cbr", "Gen13", "12", ""),
+    ("Gen13 v1 012 (1996) copy 2.cbr", "Gen13", "12", "1996"),
+    ("Gen13 v1 012-fixed (1996).cbr", "Gen13", "12", "1996"),
+    ("[Image] Gen13 012 (1996).cbr", "Gen13", "12", "1996"),
+    # Numbers that belong to the title stay there
+    ("Spider-Man 2099 012.cbz", "Spider-Man 2099", "12", ""),
+    ("Wonder Woman 1984 001 (2020).cbz", "Wonder Woman 1984", "1", "2020"),
+    ("Batman 66 Meets the Green Hornet 002 (2014).cbz", "Batman 66 Meets the Green Hornet", "2", "2014"),
+]
+
+
+@pytest.mark.parametrize("parser", comicapi.utils.Parser)
+@pytest.mark.parametrize("filename, series, issue, year", untidy_names)
+def test_untidy_names(parser, filename, series, issue, year):
+    parsed = comicapi.utils.parse_filename(filename, parser)
+    assert (parsed["series"], parsed["issue"].lstrip("0"), parsed["year"]) == (series, issue, year)
+
+
+@pytest.mark.parametrize(
+    "filename", ["S.H.I.E.L.D. 1.cbz", "Batman volume 03 (2013).cbz", "Dr No.cbz", "7.cbz", ".cbz"]
+)
+def test_names_without_a_hidden_issue_number_are_left_alone(filename):
+    assert comicapi.filenameparser.tidy_filename(filename) == filename
+
+
+def test_year_is_not_taken_for_the_issue_number():
+    parsed = comicapi.utils.parse_filename("Tigress Island TPB (2026).cbr")
+    assert (parsed["series"], parsed["issue"], parsed["year"]) == ("Tigress Island", "", "2026")

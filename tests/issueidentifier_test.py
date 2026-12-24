@@ -463,6 +463,51 @@ def test_joined_words_are_searched_apart(identify):
     assert identify(talker, series="SupermanGen 13", issue="1", year=2000) == (Found.single_good_match, ["1"])
 
 
+def test_the_annual_of_a_year_can_be_its_own_series(identify):
+    talker = FakeTalker(entry("1999", "Gen 13 Annual 1999", 1999, 1999, GOOD, count=1))
+    for issue, year in (("2", 1999), ("1999", None)):
+        assert identify(talker, series="Gen13 Annual", issue=issue, year=year) == (Found.single_good_match, ["1999"])
+
+
+def test_an_issue_from_another_year_is_left_for_review(identify):
+    talker = FakeTalker(entry("1", "Saga", 2012, 2012, GOOD))
+    assert identify(talker, series="Saga", issue="1", year=2019) == (Found.good_match_wrong_year, ["1"])
+
+
+def test_an_issue_from_another_year_needs_the_same_cover(identify):
+    talker = FakeTalker(entry("1", "Saga", 2012, 2012, BAD))
+    assert identify(talker, series="Saga", issue="1", year=2019) == (Found.no_matches, [])
+
+
+def test_a_guessed_issue_number_prefers_the_series_of_one(identify, identifier):
+    talker = FakeTalker(
+        entry("series", "Tigress", 2026, 2026, GOOD, count=5), entry("book", "Tigress", 2026, 2026, GOOD, count=1)
+    )
+    query = {"series": "Tigress", "issue": "1", "year": 2026}
+    assert identify(talker, **query)[0] == Found.multiple_good_matches
+    identifier.config.issue_assumed = True
+    assert identify(talker, **query) == (Found.single_good_match, ["book"])
+
+
+@pytest.mark.parametrize("pages, expected", [(24, "issue"), (150, "book")])
+def test_page_count_tells_an_issue_from_a_collection(identify, identifier, cbz, monkeypatch, pages, expected):
+    identifier.tpb_detection = True
+    monkeypatch.setattr(type(cbz), "get_number_of_pages", lambda self: pages)
+    issue, book = entry("issue", "Saga", 2012, 2012, GOOD), entry("book", "Saga", 2012, 2012, GOOD)
+    book[1][0].title = "TPB"
+    assert identify(FakeTalker(issue, book), series="Saga", issue="1", year=2012) == (
+        Found.single_good_match,
+        [expected],
+    )
+
+
+def test_pages_after_the_first_are_compared_in_an_untagged_comic(identifier, cbz, monkeypatch):
+    read = []
+    monkeypatch.setattr(type(cbz), "get_page", lambda self, index: read.append(index) or b"")
+    identifier._get_extra_images(cbz, comicapi.genericmetadata.GenericMetadata())
+    assert read == [1, 2]
+
+
 def test_same_cover_goes_to_the_issue_that_fits_best(identify):
     original, reprint = entry("original", "Saga", 2012, 2012, GOOD), entry("reprint", "Saga", 2013, 2013, GOOD)
     assert identify(FakeTalker(original, reprint), series="Saga", issue="1", year=2012) == (

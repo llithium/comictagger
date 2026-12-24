@@ -370,6 +370,8 @@ class SeriesSelectionWindow(SelectionWindow[ComicSeries]):
             info_text = " Found some possibilities, but no confidence. Proceed manually."
         elif result == IIResult.multiple_good_matches:
             info_text = " Found multiple likely matches. Please select."
+        elif result == IIResult.good_match_wrong_year:
+            info_text = " The cover matches an issue from another year. Verify before committing!"
         qmsg = OptionalMessageDialog.information(parent=self.iddialog, title="Auto-Select Result", text=info_text)
 
         qmsg.finished.connect(selector.open)

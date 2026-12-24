@@ -317,3 +317,22 @@ def test_search_drops_dashes_standing_alone(comicvine_api, monkeypatch):
     comicvine_api.search_for_series("X-Men")
 
     assert queries == ["lady death pirate queen", "x-men"]
+
+
+def test_search_also_looks_for_joined_words_apart(comicvine_api, monkeypatch):
+    queries = []
+    series = {
+        "gen13": [{"id": 1, "name": "Gen13"}],
+        "gen 13": [{"id": 1, "name": "Gen13"}, {"id": 2, "name": "Gen 13"}],
+    }
+
+    def answer(url, params, *, on_rate_limit):
+        queries.append(params["query"])
+        found = series[params["query"]]
+        return {"results": found, "number_of_page_results": len(found), "number_of_total_results": len(found)}
+
+    monkeypatch.setattr(comicvine_api, "_get_cv_content", answer)
+
+    for _ in range(2):  # the second search is answered from the cache
+        assert [found.id for found in comicvine_api.search_for_series("Gen13")] == ["1", "2"]
+    assert queries == ["gen13", "gen 13"]

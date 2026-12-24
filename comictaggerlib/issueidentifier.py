@@ -21,7 +21,8 @@ import functools
 import io
 import logging
 import pathlib
-from collections.abc import Callable, Iterable
+import re
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from enum import Enum, auto
 from operator import attrgetter
@@ -85,6 +86,7 @@ class Result(Enum):
     single_bad_cover_score = auto()
     multiple_bad_cover_scores = auto()
     multiple_good_matches = auto()
+    good_match_wrong_year = auto()
 
 
 @dataclasses.dataclass
@@ -98,6 +100,7 @@ class IssueIdentifierOptions:
     border_crop_percent: int
     talker: ComicTalker
     tpb_detection: bool
+    issue_assumed: bool = False  # the comic doesn't say which issue it is, so the number searched for is a guess
 
 
 class IssueIdentifier:
@@ -188,27 +191,37 @@ class IssueIdentifier:
         images = self._get_images(ca, md)
         self._print_terms(terms, images)
 
+        extra_images = functools.cache(lambda: self._get_extra_images(ca, md))
+        issues: list[tuple[ComicSeries, GenericMetadata]] = []
+        final_cover_matching: list[IssueResult] = []
+        full: list[IssueResult] = []
+        wrong_year = False
         try:
-            issues = self._search_for_issues(terms)
-            self.log_msg(f"Found {len(issues)} series that have an issue #{terms['issue_number']}")
-            final_cover_matching, full = self._cover_matching(images, lambda: self._get_extra_images(ca, md), issues)
-            series_year = terms["series_year"]
-            only_that_year = series_year is not None and all(series.start_year == series_year for series, _ in issues)
-            if issues and only_that_year and not self._has_good_match(final_cover_matching):
-                self.log_msg(f"No good match in a series from {series_year}. Trying series from other years.")
+            for search in self._searches(terms, issues):
                 seen = {issue.issue_id for _, issue in issues}
-                issues += [
-                    found
-                    for found in self._search_for_issues({**terms, "series_year": None})
-                    if found[1].issue_id not in seen
-                ]
-                final_cover_matching, full = self._cover_matching(
-                    images, lambda: self._get_extra_images(ca, md), issues
-                )
+                found = [each for each in self._search_for_issues(search) if each[1].issue_id not in seen]
+                self.log_msg(f"Found {len(found)} series that have an issue #{search['issue_number']}")
+                if found:
+                    issues += found
+                    final_cover_matching, full = self._cover_matching(images, extra_images, issues)
+                if self._has_good_match(final_cover_matching):
+                    terms = search
+                    break
+            else:
+                if terms["year"] is not None and (
+                    matches := self._match_other_years(terms, images, extra_images, issues)
+                ):
+                    final_cover_matching = full = matches
+                    wrong_year = True
         except IssueIdentifierNetworkError:
             return Result.fetch_data_failure, []
-        final_cover_matching = self._filter_tpb(md, final_cover_matching)
+        final_cover_matching = self._filter_tpb(md, final_cover_matching, ca.get_number_of_pages())
         final_cover_matching = self._prefer_best_evidence(terms, final_cover_matching)
+        if wrong_year:
+            self.log_msg(f"The cover matches, but the issue isn't from {terms['year']}:")
+            for match_item in final_cover_matching:
+                self._print_match(match_item)
+            return Result.good_match_wrong_year, final_cover_matching
 
         best_score = 0
         if final_cover_matching:
@@ -249,6 +262,41 @@ class IssueIdentifier:
 
         return search_result, final_cover_matching
 
+    def _searches(self, terms: SearchKeys, found: list[tuple[ComicSeries, GenericMetadata]]) -> Iterator[SearchKeys]:
+        """What to search for, best guess first. ``found`` has the issues from the searches so far."""
+        yield terms
+
+        series_year = terms["series_year"]
+        if series_year is not None and found and all(series.start_year == series_year for series, _ in found):
+            self.log_msg(f"No good match in a series from {series_year}. Trying series from other years.")
+            yield {**terms, "series_year": None}
+
+        # Many annuals are listed as a series for each year, such as "Gen 13 Annual 1999" with only an issue 1
+        if "annual" in utils.title_key(terms["series"]).split():
+            year = terms["year"]
+            if re.fullmatch(r"(19|20)\d\d", terms["issue_number"]):
+                year = int(terms["issue_number"])
+            if year is not None and not terms["series"].endswith(str(year)):
+                self.log_msg(f"No good match in a series of annuals. Trying the annual of {year}.")
+                yield {**terms, "series": f"{terms['series']} {year}", "issue_number": "1", "year": year}
+
+    def _match_other_years(
+        self,
+        terms: SearchKeys,
+        images: list[tuple[str, Image.Image]],
+        extra_images: Callable[[], list[tuple[str, Image.Image]]],
+        known: list[tuple[ComicSeries, GenericMetadata]],
+    ) -> list[IssueResult]:
+        """Issues from other years with the same cover art, in case the year in the filename is wrong."""
+        self.log_msg(f"No good match from {terms['year']}. Trying issues from other years.")
+        seen = {issue.issue_id for _, issue in known}
+        search: SearchKeys = {**terms, "year": None}
+        issues = [each for each in self._search_for_issues(search) if each[1].issue_id not in seen]
+        if not issues:
+            return []
+        matches, _ = self._cover_matching(images, extra_images, issues)
+        return [match for match in matches if match.distance <= SAME_ART_SCORE]
+
     def _has_good_match(self, matches: list[IssueResult]) -> bool:
         return bool(matches) and matches[0].distance < self.min_score_thresh
 
@@ -256,7 +304,7 @@ class IssueIdentifier:
         """Settle a tie between issues with the same cover, such as a reprint or a translated edition.
 
         One issue wins only when it fits the search better than each of the others on some point (the exact title, the
-        series' year, the issue's date) and worse on none. Otherwise the choice stays with the user.
+        series' year, the issue's date, a series of one for a comic without an issue number) and worse on none. Otherwise the choice stays with the user.
         """
         if len(matches) < 2 or not self._has_good_match(matches):
             return matches
@@ -267,6 +315,7 @@ class IssueIdentifier:
                 terms["series_year"] is None or match.series.start_year == terms["series_year"],
                 terms["year"] is None or match.md.year == terms["year"],
                 terms["year"] is None or terms["month"] is None or match.md.month == terms["month"],
+                not self.config.issue_assumed or match.series.count_of_issues == 1,
             )
 
         found = [(match, evidence(match)) for match in matches]
@@ -564,11 +613,6 @@ class IssueIdentifier:
 
     def _search_for_issues(self, terms: SearchKeys) -> list[tuple[ComicSeries, GenericMetadata]]:
         filtered_series = self._search_for_series(terms)
-        if not filtered_series:
-            separated = utils.split_joined_words(terms["series"])
-            if separated != terms["series"]:
-                self.log_msg(f"No series named {terms['series']}. Trying {separated}.")
-                filtered_series = self._search_for_series({**terms, "series": separated})
 
         # The series' year picks out the right one of many series with the same name. Its issues can be from any later
         # year, so the issue's own year has nothing to add.
@@ -628,11 +672,14 @@ class IssueIdentifier:
         return issues
 
     @staticmethod
-    def _comic_is_tpb(md: GenericMetadata) -> bool:
+    def _comic_is_tpb(md: GenericMetadata, page_count: int = 0) -> bool:
         title = utils.sanitize_title(md.title or "", basic=True).split()
         logger.debug("Checking if metadata is a tpb: %r", md)
         if title and (
-            "tpb" in title or ["trade", "paper"] == title or ["trade", "paperback"] == title or ["trade"] == title
+            not {"tpb", "hc", "hardcover", "ogn"}.isdisjoint(title)
+            or ["trade", "paper"] == title
+            or ["trade", "paperback"] == title
+            or ["trade"] == title
         ):
             logger.debug("Title indicates a tpb: %r", title)
             return True
@@ -662,8 +709,8 @@ class IssueIdentifier:
         ):
             logger.debug("Format probably indicates a tpb: %r", comic_format)
             return True
-        if len(md.pages) > 100:
-            logger.debug("Page count indicates a tpb: %d", len(md.pages))
+        if page_count > 100:
+            logger.debug("Page count indicates a tpb: %d", page_count)
             return True
         return False
         # TODO: "<p>Collects <a data-ref-id=\"4050-4937\" href=\"/spawn/4050-4937/\" slug=\"spawn\">Spawn</a> 1-5.</p>"
@@ -671,17 +718,17 @@ class IssueIdentifier:
 
     # TODO:  "<p>Brazilian publication, translates <a data-ref-id=\"4050-4937\" href=\"/spawn/4050-4937/\" slug=\"spawn\">Spawn</a>.</p><p><b>Publishers</b></p><ul><li><span>#001-150: <a data-ref-id=\"4010-2094\" href=\"/abril/4010-2094/\" slug=\"abril\">Abril</a></span></li><li><span>#151-178: Pixel</span></li></ul>"
 
-    def _filter_tpb(self, md: GenericMetadata, results: list[IssueResult]) -> list[IssueResult]:
+    def _filter_tpb(self, md: GenericMetadata, results: list[IssueResult], page_count: int) -> list[IssueResult]:
         if not self.tpb_detection:
             return results
-        if utils.xlate_int(md.issue_count) is None and len(md.pages) < 1:
-            self.log_msg(f"Unable to filter TPBs: comic must have a page count > 0: {md.pages}")
+        if utils.xlate_int(md.issue_count) is None and page_count < 1:
+            self.log_msg("Unable to filter TPBs: comic must have a page count > 0")
             return results
         if len(results) == 1:
             self.log_msg("Unable to filter TPBs: Only a single result")
             return results
         issue_count = utils.xlate_int(md.issue_count) or 0
-        local_is_tpb = self._comic_is_tpb(md)
+        local_is_tpb = self._comic_is_tpb(md, page_count)
         compatible = []
         for match in results:
             # One more test for the case choosing limited series first issue vs a trade with the same cover:
