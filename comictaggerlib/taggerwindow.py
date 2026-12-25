@@ -29,7 +29,7 @@ import threading
 import time
 import traceback
 import webbrowser
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import natsort
@@ -2476,6 +2476,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
         self.menuWindow.addAction(review_action)
         self.autoTagReview.openRequested.connect(self.review_open_archive)
         self.autoTagReview.matchesWritten.connect(self.review_matches_written)
+        self.autoTagReview.renameRequested.connect(self.rename_archives)
         self.autoTagReview.stopRequested.connect(self.stop_auto_tag)
         self.autoTagReview.logRequested.connect(self.show_auto_tag_log)
         self.autoTagReview.ratelimit.connect(self.on_ratelimit)
@@ -2557,8 +2558,8 @@ class TaggerWindow(QtWidgets.QMainWindow):
         else:
             self._reload_page()
 
-    def _reload_page(self) -> None:
-        self.fileSelectionList.update_selected_rows()
+    def _reload_page(self, changed: Iterable[ComicArchive] = ()) -> None:
+        self.fileSelectionList.update_selected_rows(changed)
         new_ca = self.fileSelectionList.get_current_archive()
         if new_ca is not None:
             self.load_archive(new_ca)
@@ -2680,7 +2681,10 @@ class TaggerWindow(QtWidgets.QMainWindow):
         if not ca_list:
             OptionalMessageDialog.information(self, "Rename", "No archives selected!")
             return
+        self.rename_archives(ca_list)
 
+    def rename_archives(self, ca_list: list[ComicArchive]) -> None:
+        """Preview new names for the archives and rename them once the user confirms."""
         if self.dirty_flag_verification(
             "File Rename", "If you rename files now, unsaved data in the form will be lost.  Are you sure?"
         ):
@@ -2692,13 +2696,19 @@ class TaggerWindow(QtWidgets.QMainWindow):
                 self.talkers,
                 rename_example=self.rename_example,
             )
-            self.rename_window.finished.connect(self._reload_page)
             self.rename_window.finished.connect(self._rename_finished)
             self.rename_window.open()
 
     def _rename_finished(self) -> None:
+        renamed = self.rename_window.renamed
+        # Files renamed from the review usually aren't the ones selected in the editor's list.
+        self._reload_page(renamed)
+        self.autoTagReview.names_changed()
         self.config = self.rename_window.config
-        if summary := self.rename_window.move_summary():
+        summary = self.rename_window.move_summary()
+        if not summary and renamed and self.in_review():
+            summary = f"Renamed {len(renamed)} {'file' if len(renamed) == 1 else 'files'}"
+        if summary:
             self.statusBar().showMessage(summary, 10000)
         if self.rename_window.tag_names_changed:
             self.populate_tag_names()

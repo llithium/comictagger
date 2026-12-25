@@ -23,7 +23,7 @@ import pathlib
 import platform
 import queue
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -1343,12 +1343,14 @@ class FileSelectionList(QtWidgets.QWidget):
     def update_current_row(self) -> None:
         self.update_row(self.twList.currentRow())
 
-    def update_selected_rows(self) -> None:
+    def update_selected_rows(self, also: Iterable[ComicArchive] = ()) -> None:
+        """Refresh the selected rows, plus the rows of any other archives that changed."""
+        changed = {id(ca) for ca in also}
         self.remove_deleted()
         self.twList.setSortingEnabled(False)
         for r in range(self.twList.rowCount()):
             item = self.twList.item(r, FileSelectionList.dataColNum)
-            if item.isSelected():
+            if item.isSelected() or id(self.get_archive_by_row(r)) in changed:
                 self.update_row(r)
         self.twList.setSortingEnabled(True)
         self.loaded_paths = {

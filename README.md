@@ -10,7 +10,7 @@ ComicTagger is a Python and PyQt app for writing metadata to digital comics on m
 
 - Fetch comic information from [Comic Vine](https://comicvine.gamespot.com/).
 - Auto-tag a whole folder by matching cover images. Each file is tagged as it's matched, and you can keep working during the run.
-- Fix what auto-tag missed in one **Review** view. It sorts files into needs review, no match, errors and tagged, shows your cover next to the match, and lets you search by hand without extra windows.
+- Fix what auto-tag missed in one **Review** view. It sorts files into needs review, no match, errors and tagged, shows your cover next to the match, and lets you search by hand without extra windows. **Rename all** in the Tagged group renames everything that's done.
 - Edit tags by hand, with the open files shown as cards or a table.
 - Read and write ComicRack metadata (`ComicInfo.xml`) in CBZ archives.
 - Read CBR archives, with write support available through external [RAR tools](https://www.rarlab.com/download.htm).
