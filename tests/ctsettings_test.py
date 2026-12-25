@@ -154,3 +154,24 @@ def test_quick_tag_url_and_legacy_tag_ids_round_trip(tmp_path):
     saved = json.loads(paths.settings_file.read_text(encoding="utf-8"))
     assert saved["Quick Tag"]["url"] == url
     assert app.parse_settings(paths, *args).values.Quick_Tag__url == utils.parse_url(url)
+
+
+def test_auto_tag_choices_no_window_shows_are_not_read_from_old_settings(tmp_path):
+    paths = ComicTaggerPaths(tmp_path)
+    old = {
+        "save_on_low_confidence": True,
+        "use_year_when_identifying": False,
+        "assume_issue_one": False,
+        "ignore_leading_numbers_in_filename": True,
+        "auto_imprint": True,
+    }
+    paths.settings_file.write_text(json.dumps({"Auto-Tag": old}), encoding="utf-8")
+    app = App()
+    app.register_settings(False)
+
+    def choices(*args):
+        values = app.parse_settings(paths, "--config", str(tmp_path), *args).values
+        return [getattr(values, f"Auto_Tag__{name}") for name in old]
+
+    assert choices() == [False, True, True, False, True]
+    assert choices("--no-assume-issue-one", "--save-on-low-confidence") == [True, True, False, False, True]

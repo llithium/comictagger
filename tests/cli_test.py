@@ -71,13 +71,13 @@ def test_export_dry_run_matches_live_name_when_a_dangling_symlink_occupies_the_d
     assert occupied.readlink() == missing_target
 
 
-def test_online_tag_assume_issue_one_forwards_query_metadata(config, cbz, monkeypatch):
+@pytest.mark.parametrize("volume, expected", [(None, "1"), (3, "3"), (2011, "1")])
+def test_online_tag_assume_issue_one_forwards_query_metadata(config, cbz, monkeypatch, volume, expected):
     config, _ = config
-    config.Auto_Tag__assume_issue_one = True
     config.Runtime_Options__enable_quick_tag = False
     talker = Mock()
     cli = comictaggerlib.cli.CLI(config, {config.Sources__source: talker})
-    local_md = comicapi.genericmetadata.GenericMetadata(series="Example")
+    local_md = comicapi.genericmetadata.GenericMetadata(series="Example", volume=volume)
     captured: list[comicapi.genericmetadata.GenericMetadata] = []
 
     def identify(self, archive, metadata):
@@ -90,7 +90,7 @@ def test_online_tag_assume_issue_one_forwards_query_metadata(config, cbz, monkey
 
     assert result.match_status == MatchStatus.no_match
     assert local_md.issue is None
-    assert captured[0].issue == "1"
+    assert captured[0].issue == expected
 
 
 @pytest.mark.parametrize("failure", ["empty", "exception"])

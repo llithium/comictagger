@@ -21,14 +21,13 @@ import pathlib
 
 from PyQt6 import QtCore, QtWidgets, uic
 
-from comicapi import utils
 from comicapi.comicarchive import ComicArchive, tags
 from comictaggerlib.coverimagewidget import CoverImageWidget
 from comictaggerlib.ctsettings.settngs_namespace import SettngsNS
 from comictaggerlib.issueidentifier import IssueIdentifierCancelled
 from comictaggerlib.md import parse_archive_filename, read_configured_tags, write_selected_tags
 from comictaggerlib.resulttypes import Action, OnlineMatchResults, Result, Status
-from comictaggerlib.tag import identify_comic
+from comictaggerlib.tag import guess_issue, identify_comic
 from comictaggerlib.ui import qtutils, ui_path
 from comictalker.comictalker import ComicTalker, RLCallBack
 from comictalker.talker_utils import format_wait
@@ -113,11 +112,8 @@ class AutoTagThread(QtCore.QThread):  # TODO: re-check thread semantics. Specifi
         if self.series_override:
             md.series = self.series_override
         query_md = md.copy()
-        if not query_md.issue and not query_md.is_empty:
-            if self.config.Auto_Tag__assume_issue_one:
-                query_md.issue = "1"
-            elif query_md.volume is not None and query_md.volume < 1900:  # larger ones are years ("Batman v2011")
-                query_md.issue = utils.xlate(query_md.volume)
+        if not query_md.is_empty and self.config.Auto_Tag__assume_issue_one:
+            query_md.issue = query_md.issue or guess_issue(query_md)
 
         def on_progress(x: int, y: int, image: bytes) -> None:
             self.check_canceled()
