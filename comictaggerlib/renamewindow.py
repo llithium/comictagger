@@ -71,6 +71,7 @@ class RenameWindow(QtWidgets.QDialog):
         self.rename_plans: list[RenamePlan] = []
         self.rename_example = rename_example
         self.tag_names_changed = False
+        self.renamed: list[ComicArchive] = []
         # The folder each moved archive went to, filled in once the renames are done.
         self.moved_to: list[pathlib.Path] = []
 
@@ -264,6 +265,7 @@ class RenameWindow(QtWidgets.QDialog):
                 target = plan.available_target()
                 moves = plan.moves
                 plan.apply(target)
+                self.renamed.append(archive)
                 if moves:
                     self.moved_to.append(target.parent)
             except OSError as e:

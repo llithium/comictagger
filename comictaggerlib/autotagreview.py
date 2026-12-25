@@ -574,6 +574,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
 
     openRequested = QtCore.pyqtSignal(object)  # ComicArchive
     matchesWritten = QtCore.pyqtSignal(list)  # list[ComicArchive]
+    renameRequested = QtCore.pyqtSignal(list)  # list[ComicArchive]
     stopRequested = QtCore.pyqtSignal()
     ratelimit = QtCore.pyqtSignal(float, float)
     logRequested = QtCore.pyqtSignal()
@@ -642,6 +643,14 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self._thumbs.changed.connect(self.fileList.viewport().update)
         self.fileList.itemDoubleClicked.connect(lambda _item: self.open_current())
 
+        # Only the Tagged group shows this: names built from tags need tags to be right first.
+        self.btnRenameAll = QtWidgets.QPushButton("Rename all…   R")
+        self.btnRenameAll.clicked.connect(self.rename_tagged)
+        self.renameBar = QtWidgets.QWidget()
+        rename_layout = QtWidgets.QHBoxLayout(self.renameBar)
+        rename_layout.setContentsMargins(12, 10, 12, 16)
+        rename_layout.addWidget(self.btnRenameAll)
+
         files = QtWidgets.QWidget()
         files.setObjectName("reviewList")
         files.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -650,6 +659,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         files_layout.setSpacing(0)
         files_layout.addWidget(self.listHeading)
         files_layout.addWidget(self.fileList, 1)
+        files_layout.addWidget(self.renameBar)
 
         # ----- detail -----
         self.heading = QtWidgets.QLabel()
@@ -848,6 +858,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         _shortcut(self, "/", self.search_current)
         _shortcut(self, "E", self.open_current)
         _shortcut(self, "S", self.next_item)
+        _shortcut(self, "R", self.rename_tagged)
         _shortcut(self, "J", self.next_item)
         _shortcut(self, "K", self.previous_item)
         _shortcut(self, "Escape", self._escape)
@@ -1032,6 +1043,33 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
             self.items = [item for item in self.items if item.archive.path not in paths]
             self._refresh(select_row=self.fileList.currentRow())
 
+    def rename_tagged(self) -> None:
+        """Ask the main window to rename every archive in the Tagged group."""
+        if self._outcome == Outcome.tagged and self.btnRenameAll.isEnabled():
+            self.renameRequested.emit([item.archive for item in self.items_in(Outcome.tagged)])
+
+    def names_changed(self) -> None:
+        """Show the archives' current names after a rename, keeping the selection and any search in progress."""
+        for row in range(self.fileList.count()):
+            entry = self.fileList.item(row)
+            if entry is not None:
+                self._label_entry(entry, entry.data(_ITEM_ROLE))
+        if self._shown is not None:
+            self.heading.setText(self._shown.name)
+
+    def _update_rename_button(self) -> None:
+        tagged = bool(self.items_in(Outcome.tagged))
+        self.renameBar.setVisible(self._outcome == Outcome.tagged and tagged)
+        # Auto-Tag reports results by path, and a save rewrites the file in place, so neither can overlap a rename.
+        self.btnRenameAll.setEnabled(tagged and not self.running and not self.writing)
+        if self.running:
+            tip = "Available when Auto-Tag finishes"
+        elif self.writing:
+            tip = "Available when the tags are saved"
+        else:
+            tip = "Preview new names for every tagged file, then rename them (R)"
+        self.btnRenameAll.setToolTip(tip)
+
     def accept_current(self) -> None:
         if self._searching():
             focus = QtWidgets.QApplication.focusWidget()
@@ -1106,6 +1144,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
     def _show_saving(self) -> None:
         """Reflect whether a save is running on the buttons, the file card and the search panel."""
         saving = self._writing is not None
+        self._update_rename_button()
         viewport = self.fileList.viewport()
         if viewport is not None:
             viewport.update()
@@ -1218,13 +1257,19 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
                 self.categoryList.setCurrentRow(row)
         self.categoryList.blockSignals(False)
         self.listHeading.setText(f"{OUTCOME_LABELS[self._outcome]} · {len(self.items_in(self._outcome))}".upper())
+        self._update_rename_button()
         self.countsChanged.emit()
 
     @staticmethod
-    def _list_entry(item: ReviewItem) -> QtWidgets.QListWidgetItem:
-        entry = QtWidgets.QListWidgetItem(f"{item.name}\n{item.reason}")
-        entry.setData(_ITEM_ROLE, item)
+    def _label_entry(entry: QtWidgets.QListWidgetItem, item: ReviewItem) -> None:
+        entry.setText(f"{item.name}\n{item.reason}")
         entry.setToolTip(str(item.archive.path))
+
+    @classmethod
+    def _list_entry(cls, item: ReviewItem) -> QtWidgets.QListWidgetItem:
+        entry = QtWidgets.QListWidgetItem()
+        entry.setData(_ITEM_ROLE, item)
+        cls._label_entry(entry, item)
         return entry
 
     def _refresh(self, select_row: int = 0, keep: ReviewItem | None = None) -> None:

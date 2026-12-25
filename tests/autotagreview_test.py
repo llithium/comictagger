@@ -591,3 +591,92 @@ def test_leaving_a_search_brings_back_the_match_under_review(panel, qtbot, monke
     assert panel.matchColumn.caption.text() == "Match 2 · Saga Variant #54 (2018)"
     assert panel.matchCover.url_list == ["https://example.invalid/2.jpg"]
     assert not panel.matchColumn.btnNext.isVisible()
+
+
+def test_rename_all_is_offered_only_for_tagged_files(panel, qtbot):
+    assert panel.renameBar.isHidden()
+    panel.rename_tagged()  # the R key does nothing in the other groups
+
+    panel.categoryList.setCurrentRow(list(Outcome).index(Outcome.tagged))
+    assert not panel.renameBar.isHidden()
+    assert panel.btnRenameAll.isEnabled()
+    with qtbot.waitSignal(panel.renameRequested) as signal:
+        panel.btnRenameAll.click()
+    assert [a.path.name for a in signal.args[0]] == ["tagged.cbz"]
+
+
+def test_rename_all_waits_for_the_run_and_for_saves(panel, run, config, qtbot):
+    results, archives = run
+    panel.begin_run(archives, config[0], Mock(attribution=""))
+    panel.add_result(results.good_matches[0])
+    panel.categoryList.setCurrentRow(list(Outcome).index(Outcome.tagged))
+    assert not panel.renameBar.isHidden()
+    assert not panel.btnRenameAll.isEnabled()
+
+    panel.finish_run()
+    assert panel.btnRenameAll.isEnabled()
+
+    panel._writing = panel.items[0]
+    panel._show_saving()
+    assert not panel.btnRenameAll.isEnabled()
+    panel._writing = None
+    panel._show_saving()
+    assert panel.btnRenameAll.isEnabled()
+
+
+def test_rename_all_from_review_renames_only_tagged_files(workspace, tmp_path, qtbot):
+    settings = workspace.config[0]
+    settings.File_Rename__template = "{series} #{issue}"
+    settings.File_Rename__kapowarr_naming = False
+    settings.File_Rename__only_move = False
+    settings.File_Rename__move = False
+    settings.Runtime_Options__tags_read = ["cr"]
+    files = workspace.fileSelectionList
+    archives = []
+    results = OnlineMatchResults()
+    for number, archive in enumerate(make_archives(tmp_path, "a.cbz", "b.cbz", "c.cbz"), 1):
+        md = GenericMetadata(series="Saga", issue=str(number))
+        assert archive.write_tags(md, "cr")
+        archive = files.add_path_item(str(archive.path))[1]
+        archives.append(archive)
+        if number < 3:
+            results.record(Result(Action.save, Status.success, archive.path, md=md))
+        else:
+            results.record(failure(archive, MatchStatus.no_match, []))
+    # The file open in the editor is the one that isn't renamed.
+    files.twList.selectRow(files.get_current_list_row(str(archives[2].path))[0])
+    workspace.auto_tag_finished(results, [], config=settings, archives=archives)
+    review = workspace.autoTagReview
+    review.categoryList.setCurrentRow(list(Outcome).index(Outcome.tagged))
+    review.fileList.setCurrentRow(1)
+
+    review.btnRenameAll.click()
+    assert workspace.rename_window.twList.rowCount() == 2
+    workspace.rename_window.accept()
+
+    assert sorted(p.name for p in tmp_path.glob("*.cbz")) == ["Saga #001.cbz", "Saga #002.cbz", "c.cbz"]
+    assert workspace.in_review()
+    assert workspace.statusBar().currentMessage() == "Renamed 2 files"
+    assert [review.fileList.item(r).text().split("\n")[0] for r in range(2)] == ["Saga #001.cbz", "Saga #002.cbz"]
+    assert review.fileList.currentRow() == 1
+    assert review.heading.text() == "Saga #002.cbz"
+    names = {files.twList.item(r, files.fileColNum).text() for r in range(files.twList.rowCount())}
+    assert names == {"Saga #001.cbz", "Saga #002.cbz", "c.cbz"}
+    # The list finds renamed files by their new path, so Open in editor still works.
+    review.open_current()
+    assert workspace.comic_archive is archives[1]
+
+
+def test_cancelling_rename_all_changes_nothing(workspace, run, tmp_path):
+    results, archives = run
+    archives = [workspace.fileSelectionList.add_path_item(str(a.path))[1] for a in archives]
+    workspace.auto_tag_finished(results, [], config=workspace.config[0], archives=archives)
+    before = workspace.statusBar().currentMessage()
+    workspace.autoTagReview.categoryList.setCurrentRow(list(Outcome).index(Outcome.tagged))
+
+    workspace.autoTagReview.btnRenameAll.click()
+    workspace.rename_window.reject()
+
+    assert (tmp_path / "tagged.cbz").exists()
+    assert workspace.in_review()
+    assert workspace.statusBar().currentMessage() == before
