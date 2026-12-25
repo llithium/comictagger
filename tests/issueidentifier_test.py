@@ -488,6 +488,22 @@ def test_an_issue_from_another_year_needs_the_same_cover(identify):
     assert identify(talker, series="Saga", issue="1", year=2019) == (Found.no_matches, [])
 
 
+def test_a_sorting_number_in_front_is_dropped_when_nothing_is_found(identify):
+    talker = FakeTalker(entry("1", "Batman", 2011, 2011, GOOD, number="12"))
+    assert identify(talker, series="001 - Batman", issue="12", year=2011) == (Found.single_good_match, ["1"])
+
+
+def test_a_number_that_starts_the_title_is_kept(identify):
+    talker = FakeTalker(entry("right", "100 Bullets", 1999, 1999, GOOD), entry("other", "Bullets", 1999, 1999, GOOD))
+    assert identify(talker, series="100 Bullets", issue="1", year=1999) == (Found.single_good_match, ["right"])
+
+
+def test_issue_one_is_tried_when_the_volume_was_a_bad_guess(identify, identifier):
+    identifier.config.issue_assumed = True
+    talker = FakeTalker(entry("1", "Moon Knight", 2024, 2024, GOOD, count=1))
+    assert identify(talker, series="Moon Knight", issue="2", year=2024) == (Found.single_good_match, ["1"])
+
+
 def test_a_misspelled_title_is_settled_by_the_cover_and_year(identify):
     talker = FakeTalker(entry("right", "Gen 13", 1995, 1996, GOOD), entry("other", "Gen", 1995, 1996, BAD))
     assert identify(talker, series="Gen31", issue="1", year=1996) == (Found.single_good_match, ["right"])

@@ -38,7 +38,7 @@ from comictaggerlib.graphics import graphics_path
 from comictaggerlib.md import parse_archive_filename, prepare_metadata, read_configured_tags, write_selected_tags
 from comictaggerlib.quick_tag import QuickTag
 from comictaggerlib.resulttypes import Action, MatchStatus, OnlineMatchResults, Result, Status
-from comictaggerlib.tag import identify_comic
+from comictaggerlib.tag import guess_issue, identify_comic
 from comictalker.comictalker import ComicTalker
 
 logger = logging.getLogger(__name__)
@@ -482,9 +482,8 @@ class CLI:
                 res.match_status = MatchStatus.good_match
                 res.md = prepare_metadata(md, qt_md, self.config)
                 return res
-        if query_md.issue is None or query_md.issue == "":
-            if self.config.Auto_Tag__assume_issue_one:
-                query_md.issue = "1"
+        if self.config.Auto_Tag__assume_issue_one:
+            query_md.issue = query_md.issue or guess_issue(query_md)
         return identify_comic(
             ca,
             md,

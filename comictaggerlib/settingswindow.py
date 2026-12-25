@@ -467,6 +467,7 @@ class SettingsWindow(QtWidgets.QDialog):
         self.cbxSortByYear.setChecked(self.config[0].Issue_Identifier__sort_series_by_year)
         self.cbxExactMatches.setChecked(self.config[0].Issue_Identifier__exact_series_matches_first)
         self.cbxClearFormBeforePopulating.setChecked(self.config[0].Auto_Tag__clear_tags)
+        self.cbxAutoImprint.setChecked(self.config[0].Auto_Tag__auto_imprint)
 
         self.cbxAssumeLoneCreditIsPrimary.setChecked(self.config[0].Metadata_Options__assume_lone_credit_is_primary)
         self.cbxCopyCharactersToTags.setChecked(self.config[0].Metadata_Options__copy_characters_to_tags)
@@ -602,6 +603,7 @@ class SettingsWindow(QtWidgets.QDialog):
         self.config[0].Issue_Identifier__sort_series_by_year = self.cbxSortByYear.isChecked()
         self.config[0].Issue_Identifier__exact_series_matches_first = self.cbxExactMatches.isChecked()
         self.config[0].Auto_Tag__clear_tags = self.cbxClearFormBeforePopulating.isChecked()
+        self.config[0].Auto_Tag__auto_imprint = self.cbxAutoImprint.isChecked()
 
         self.config[0].Metadata_Options__assume_lone_credit_is_primary = self.cbxAssumeLoneCreditIsPrimary.isChecked()
         self.config[0].Metadata_Options__copy_characters_to_tags = self.cbxCopyCharactersToTags.isChecked()

@@ -273,6 +273,16 @@ class IssueIdentifier:
             self.log_msg(f"No good match in a series from {series_year}. Trying series from other years.")
             yield {**terms, "series_year": None}
 
+        if self.config.issue_assumed and terms["issue_number"] not in ("", "1"):
+            self.log_msg(f"No good match for #{terms['issue_number']}, which was a guess. Trying #1.")
+            yield {**terms, "issue_number": "1"}
+
+        # "001 Batman 012" was numbered to sort it, but "100 Bullets" and "52" are titles
+        unnumbered = re.sub(r"^[\d.]+[\s_.-]+", "", terms["series"])
+        if unnumbered != terms["series"] and unnumbered and not found:
+            self.log_msg(f"Nothing found for {terms['series']}. Trying {unnumbered}.")
+            yield {**terms, "series": unnumbered}
+
         year = terms["year"]
         number_is_year = re.fullmatch(r"(19|20)\d\d", terms["issue_number"]) is not None
         if number_is_year:

@@ -277,25 +277,29 @@ def autotag(parser: settngs.Manager) -> None:
         default=False,
         action=argparse.BooleanOptionalAction,
         help="Automatically save tags on low-confidence matches.\ndefault: %(default)s",
+        file=False,
     )
     parser.add_setting(
         "--use-year-when-identifying",
         default=True,
         action=argparse.BooleanOptionalAction,
         help="Use the year metadata attribute when auto-tagging a comic.\ndefault: %(default)s",
+        file=False,
     )
     parser.add_setting(
         "-1",
         "--assume-issue-one",
         action=argparse.BooleanOptionalAction,
-        help="Assume issue number is 1 if not found (relevant for -s).\ndefault: %(default)s\n\n",
-        default=False,
+        help="Assume the issue number is the volume number, or else 1, if not found (relevant for -s).\ndefault: %(default)s\n\n",
+        default=True,
+        file=False,
     )
     parser.add_setting(
         "--ignore-leading-numbers-in-filename",
         default=False,
         action=argparse.BooleanOptionalAction,
-        help="When searching ignore leading numbers in the filename.\ndefault: %(default)s",
+        help="When searching always ignore leading numbers in the filename. Otherwise they are ignored only if nothing is found.\ndefault: %(default)s",
+        file=False,
     )
     parser.add_setting(
         "-f",
