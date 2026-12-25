@@ -802,3 +802,27 @@ def test_startup_version_check_does_not_block_the_window(workspace, monkeypatch,
 
     release.set()
     qtbot.waitUntil(lambda: seen == [("", "")])
+
+
+@pytest.mark.parametrize("move", [False, True])
+def test_rename_shows_when_files_moved(workspace, tmp_comic, tmp_path, qtbot, move):
+    settings = workspace.config[0]
+    settings.File_Rename__template = "{series} #{issue}"
+    settings.File_Rename__kapowarr_naming = False
+    settings.File_Rename__only_move = False
+    settings.File_Rename__move = move
+    library = tmp_path / "library"
+    settings.File_Rename__dir = str(library)
+    settings.Runtime_Options__tags_read = ["cr"]
+    assert tmp_comic.write_tags(GenericMetadata(series="Vampirella", issue="12"), "cr")
+    workspace.open_file_event(QtCore.QUrl.fromLocalFile(str(tmp_comic.path)))
+    files = workspace.fileSelectionList
+    qtbot.waitUntil(lambda: files.get_current_archive() is not None)
+    files.twList.selectRow(0)
+
+    workspace.rename_archive()
+    workspace.rename_window.accept()
+
+    assert files.get_current_archive().path.parent == (library if move else tmp_path)
+    assert (("Moved", "acc") in files.statuses(0)) == move
+    assert workspace.statusBar().currentMessage() == (f"Moved 1 file to {library}" if move else "")

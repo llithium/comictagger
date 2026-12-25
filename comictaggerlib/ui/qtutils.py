@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 try:
     from PyQt6 import QtGui, QtWidgets
-    from PyQt6.QtCore import Qt, QUrl
+    from PyQt6.QtCore import QPoint, Qt, QUrl
     from PyQt6.QtGui import QGuiApplication
     from PyQt6.QtWidgets import QWidget
 
@@ -100,6 +100,36 @@ try:
         cancel.triggered.connect(dialog.reject)
         cancel.setShortcut(QtGui.QKeySequence.StandardKey.Cancel)
         dialog.addAction(cancel)
+
+    def _moved_icon() -> QtGui.QIcon:
+        """A right arrow, in a blue that shows on both light and dark tables (the style's own arrow is black)."""
+        size = 32
+        pixmap = QtGui.QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QtGui.QPainter(pixmap)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        pen = QtGui.QPen(QtGui.QColor("#4f7cf0"), 4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.drawLine(5, 16, 27, 16)
+        painter.drawPolyline(QtGui.QPolygon([QPoint(18, 7), QPoint(27, 16), QPoint(18, 25)]))
+        painter.end()
+        return QtGui.QIcon(pixmap)
+
+    def mark_moved(item: QtWidgets.QTableWidgetItem, tooltip: str) -> None:
+        """Point out a folder cell whose file is moving, or has moved, with an arrow and bold text."""
+        item.setIcon(_moved_icon())
+        font = item.font()
+        font.setBold(True)
+        item.setFont(font)
+        item.setToolTip(tooltip)
+
+    def clear_moved(item: QtWidgets.QTableWidgetItem, tooltip: str) -> None:
+        """Undo mark_moved."""
+        item.setIcon(QtGui.QIcon())
+        item.setData(Qt.ItemDataRole.FontRole, None)
+        item.setToolTip(tooltip)
 
     def center_window_on_parent(window: QtWidgets.QWidget) -> None:
         top_level = window

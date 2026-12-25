@@ -237,6 +237,45 @@ def test_moved_archive_refreshes_file_list_paths(tmp_path, config) -> None:
     application.quit()
 
 
+def test_moved_archive_is_marked_until_it_returns(tmp_path, config, qtbot) -> None:
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    source_path = source_dir / cbz_path.name
+    shutil.copy(cbz_path, source_path)
+    file_list = FileSelectionList(None, config[0], lambda _title, _description: True)
+    qtbot.addWidget(file_list)
+    row, archive = file_list.add_path_item(str(source_path))
+    file_list.twList.selectRow(row)
+    name_item = file_list.twList.item(row, file_list.fileColNum)
+    folder_item = file_list.twList.item(row, file_list.folderColNum)
+
+    # A new name in the same folder isn't a move.
+    archive.rename(source_dir / "renamed.cbz")
+    file_list.update_selected_rows()
+    assert ("Moved", "acc") not in file_list.statuses(row)
+    assert folder_item.icon().isNull()
+
+    library = tmp_path / "library"
+    archive.rename(library / "renamed.cbz")
+    file_list.update_selected_rows()
+    moved_text = f"Moved from {source_dir}\nto {library}"
+    assert ("Moved", "acc") in file_list.statuses(row)
+    assert folder_item.toolTip() == moved_text
+    assert not folder_item.icon().isNull()
+    assert name_item.toolTip() == f"renamed.cbz\n{moved_text}"
+
+    # Later refreshes, such as saving tags, keep the mark.
+    file_list.update_selected_rows()
+    assert ("Moved", "acc") in file_list.statuses(row)
+
+    archive.rename(source_dir / "renamed.cbz")
+    file_list.update_selected_rows()
+    assert ("Moved", "acc") not in file_list.statuses(row)
+    assert folder_item.icon().isNull()
+    assert folder_item.toolTip() == str(source_dir)
+    assert name_item.toolTip() == "renamed.cbz"
+
+
 def test_selecting_moved_archive_removes_it_without_reentrant_selection(tmp_path, config, qtbot) -> None:
     class TrackingFileSelectionList(FileSelectionList):
         def __init__(self, *args, **kwargs):

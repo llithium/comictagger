@@ -2698,6 +2698,8 @@ class TaggerWindow(QtWidgets.QMainWindow):
 
     def _rename_finished(self) -> None:
         self.config = self.rename_window.config
+        if summary := self.rename_window.move_summary():
+            self.statusBar().showMessage(summary, 10000)
         if self.rename_window.tag_names_changed:
             self.populate_tag_names()
             self.adjust_tags_combo()
