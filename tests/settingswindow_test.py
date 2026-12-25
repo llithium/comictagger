@@ -29,3 +29,17 @@ def test_clear_cache_preserves_metadata_rebuilt_before_restart(config, qtbot, mo
 
     restarted = ComicVineTalker(ctversion.version, cache_dir).cacher()
     assert restarted.get_series_info("rebuilt", talker.id) is not None
+
+
+def test_auto_imprint_is_saved(config, qtbot, monkeypatch):
+    from comictaggerlib.settingswindow import SettingsWindow
+
+    parent = QtWidgets.QWidget()
+    qtbot.addWidget(parent)
+    settings = SettingsWindow(parent, config, {})
+    assert not settings.cbxAutoImprint.isChecked()
+
+    settings.cbxAutoImprint.setChecked(True)
+    settings.accept()
+
+    assert config.values.Auto_Tag__auto_imprint

@@ -17,6 +17,13 @@ from comictalker.comictalker import ComicTalker, RLCallBack
 logger = logging.getLogger(__name__)
 
 
+def guess_issue(md: GenericMetadata) -> str:
+    """The issue number to search for when a comic has none: a collection's volume number, or else 1."""
+    if md.volume is not None and md.volume < 1900:  # larger ones are years ("Batman v2011")
+        return str(md.volume)
+    return "1"
+
+
 def identify_comic(
     ca: ComicArchive,
     md: GenericMetadata,
