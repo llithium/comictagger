@@ -224,7 +224,7 @@ names: tuple[Name, ...] = (
             "issue_count": "",
             "alternate": "",
         },
-        xfail=PXFail(original=(None, original_parser()), complicated=None),
+        xfail=PXFail(original=None, complicated=None),
     ),
     Name(
         filename="Michel Vaillant #8 De 8ste man",
@@ -747,7 +747,7 @@ names: tuple[Name, ...] = (
             "remainder": "(Scanlation) (phillywilly)",
             "issue_count": "",
         },
-        xfail=PXFail(original=(None, original_parser()), complicated=None),
+        xfail=PXFail(original=None, complicated=None),
     ),
     Name(
         filename="Aquaman - Green Arrow - Deep Target #01 (of 07) (2021) (digital) (Son of Ultron-Empire).cbr",
@@ -1024,7 +1024,7 @@ names: tuple[Name, ...] = (
             "issue_count": "",
             "c2c": True,
         },
-        xfail=PXFail(original=(None, original_parser()), complicated=None),
+        xfail=PXFail(original=None, complicated=None),
     ),
     Name(
         filename="Star Wars - War of the Bounty Hunters - IG-88 (2021) (Digital) (Kileko-Empire).cbz",
@@ -1085,7 +1085,7 @@ names: tuple[Name, ...] = (
             "issue_count": "",
             "annual": True,
         },
-        xfail=PXFail(original=original_parser(), complicated=None),
+        xfail=PXFail(original=None, complicated=None),
     ),
     Name(
         filename="The Magic Order 2 #06 (2022) (Digital) (Zone-Empire)[__913302__].cbz",
@@ -1115,7 +1115,7 @@ names: tuple[Name, ...] = (
             "remainder": "(digital-Empire)",
             "issue_count": "",
         },
-        xfail=PXFail(original=(None, original_parser()), complicated=None),
+        xfail=PXFail(original=None, complicated=None),
     ),
     Name(
         filename="Wonder Woman #49 DC Sep-Oct 1951 digital [downsized, lightened, 4 missing story pages restored] (Shadowcat-Empire).cbz",

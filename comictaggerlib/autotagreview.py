@@ -1142,7 +1142,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         series, issue, year = query_from_metadata(md)
         self._search_cover = ([], "")
         self._show_body(self.searchPanel)
-        self.searchPanel.start(series, issue, year, self.config, self.talker)
+        self.searchPanel.start(series, issue, year, self.config, self.talker, series_year=md.series_start_year)
         if series:
             self.searchPanel.seriesTable.setFocus()
 

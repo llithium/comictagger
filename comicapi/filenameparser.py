@@ -28,10 +28,11 @@ import os
 import re
 from operator import itemgetter
 from re import Match
-from typing import Protocol, TypedDict
+from typing import Protocol
 from urllib.parse import unquote
 
 from text2digits import text2digits
+from typing_extensions import NotRequired, TypedDict
 
 from comicapi import filenamelexer, issuestring
 
@@ -45,7 +46,8 @@ placeholders_allow_dashes = [re.compile(r"[_]"), re.compile(r"  +")]
 
 
 class FileNameParser:
-    volume_regex = r"v(?:|ol|olume)\.?\s?"
+    # The word boundary keeps the "V8" in "DV8" from being read as volume 8
+    volume_regex = r"\bv(?:|ol|olume)\.?\s?"
 
     def __init__(self) -> None:
         self.series = ""
@@ -133,7 +135,7 @@ class FileNameParser:
             word_list = word_list[1:]
         else:
             # only one word? Check to see if there is a digit, if so use it as the issue number and the series
-            if any(char.isnumeric() for char in word_list[0][0]):
+            if re.match(r"#|\W*\d", word_list[0][0]):
                 issue = word_list[0][0].removeprefix("#")
             return issue, word_list[0][1], word_list[0][2]
 
@@ -207,8 +209,12 @@ class FileNameParser:
         # search for volume number
         match = re.search(r"(.+)" + self.volume_regex + r"(\d+)", series, re.IGNORECASE)
         if match:
+            # An annual is a series of its own, "Gen13 v1 Annual 02" isn't issue 2 of Gen13
+            annual = re.search(r"\bannual\b", series[match.end() :], re.IGNORECASE)
             series = match.group(1)
             volume = match.group(2)
+            if annual:
+                series = f"{series.strip()} {annual.group()}"
         if self.volume:
             volume = self.volume
 
@@ -234,7 +240,7 @@ class FileNameParser:
                     series, _, _ = series.rpartition(" ")
 
         if volume:
-            series = re.sub(r"\s+v(|ol|olume)$", "", series)
+            series = re.sub(r"\s+v(|ol|olume)$", "", series, flags=re.IGNORECASE)
 
         return series.strip().strip("-_.").strip(), volume.strip()
 
@@ -295,7 +301,7 @@ class FileNameParser:
         self.issue, issue_start, issue_end = self.get_issue_number(filename)
         self.series, self.volume = self.get_series_name(filename, issue_start)
 
-        if self.issue == "":
+        if self.issue == "" and not re.fullmatch(r"(19|20)\d\d", self.volume):  # that's a year
             self.issue = self.volume
 
         # provides proper value when the filename doesn't have a issue number
@@ -328,6 +334,109 @@ class FilenameInfo(TypedDict):
     volume_count: str
     year: str
     format: str
+    # The year the series started, when the filename says so. `year` is the year of the issue.
+    series_year: NotRequired[str]
+
+
+# Kapowarr's stock names, which ComicTagger's Kapowarr-compatible renaming also writes:
+#   Batman (1940) Volume 01 Issue 642
+#   Batman (2012) Volume 004                (a collected volume, which Comic Vine lists as issue 4)
+#   Moon Knight (2024) Volume 02 TPB        (the only issue of its series)
+library_name = re.compile(
+    r"(?P<series>\S.*?) \((?P<series_year>\d{4}|Unknown Year)\) Volume (?P<volume>\d+)"
+    r"(?: Issue (?P<issue>-?[^\s()]+)| (?P<format>TPB|OS|One-Shot|HC|Hard-Cover|Omnibus))?"
+)
+library_formats = {"OS": "One-Shot", "HC": "Hard-Cover"}
+
+
+bracketed = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+# Words that say something about the file, not the comic, when they follow the issue number or year
+file_note = r"(?:c2c|no[ -]?ads|fixed|repack|copy(?: \d+)?)"
+file_notes = re.compile(
+    rf"(?<=[\d)\]])[\s_-]+({file_note}(?:[\s_-]+{file_note})*)(?=\s*(?:[(\[]|$))",
+    re.IGNORECASE,
+)
+bare_year = re.compile(r"(?:(?<=\d)|(?<=\d[A-Za-z]))[\s_]+((?:19[3-9]|20[0-4])\d)(?=[\s_]*(?:[(\[]|$))")
+issue_word = re.compile(r"(?<=[\s_])(?:issue[\s_]*|no\.[\s_]*)#?(?=\d)", re.IGNORECASE)
+number_after_volume = re.compile(
+    r"(?<=[\s_])(v(?:ol(?:ume)?)?\.?\s?\d{1,3}[\s_]+)(?=\d{1,3}(?:\.\d)?[\s_])", re.IGNORECASE
+)
+padded_number = re.compile(r"(?:(?<=[\s_])|(?<=\w)-)(?=0\d{1,2}(?:\.\d|[A-Za-z])?(?:[\s_]|$))")
+
+
+def tidy_filename(filename: str) -> str:
+    """Rewrite the parts of an untidy name that hide the issue number or year from the parsers.
+
+    "Gen13.v1.012.(1996) copy" becomes "Gen13 v1 #012 (1996) (copy)".
+    """
+    stem, ext = os.path.splitext(filename)
+    # Dots instead of spaces, but not the dots of "S.H.I.E.L.D."
+    if not re.search(r"[\s_]", stem) and stem.count(".") > 1 and not re.search(r"(?:\b[^\W\d]\.){2}", stem):
+        stem = stem.replace(".", " ")
+    stem = re.sub(r"^\s*\[[^\[\]]*\][\s_]*(?=[^\s_(\[])", "", stem)  # a group or publisher in front of the series
+    stem = file_notes.sub(r" (\1)", stem)
+    stem = bare_year.sub(r" (\1)", stem)
+    stem = issue_word.sub("#", stem)
+
+    # Mark the issue number when it's clear which one it is, since it may be followed by the issue's title
+    outside = bracketed.sub(lambda match: " " * len(match.group()), stem)
+    if "#" not in outside and "--" not in outside and "__" not in outside:
+        words = outside.replace("_", " ").split()
+        marks = list(number_after_volume.finditer(outside)) or [
+            mark
+            for mark in padded_number.finditer(outside)
+            if not re.search(r"\bv(?:ol(?:ume)?)?\.?\s?$", outside[: mark.start()], re.IGNORECASE)
+        ]
+        last_word_is_number = words and words[-1].isdecimal()
+        if len(marks) == 1 and (not last_word_is_number or outside[marks[0].end() :].split() == words[-1:]):
+            start, end = marks[0].span()
+            before = f"{stem[:start]} " if marks[0].group() == "-" else stem[:end]
+            stem = f"{before}#{stem[end:]}"
+    return stem + ext
+
+
+def parse_library_name(filename: str) -> FilenameInfo | None:
+    """Parse a name in Kapowarr's stock format, or return None if it isn't one.
+
+    The year in these names is when the series started, not when the issue came out. The general parsers can't
+    tell the two apart, and looking for Batman #642 among comics published in 1940 finds nothing.
+    """
+    stem, ext = os.path.splitext(os.path.basename(filename))
+    match = library_name.fullmatch(stem.strip())
+    if match is None:
+        return None
+
+    volume = match["volume"].lstrip("0")
+    if match["issue"]:
+        issue = issuestring.IssueString(match["issue"]).as_string()
+        # Kapowarr pads the raw issue number, so "½" is written as "0½"
+        if issue.startswith("0") and issue[1:].isnumeric() and not issue[1:].isdecimal():
+            issue = issue[1:]
+    elif match["format"]:
+        issue = "1"
+    else:
+        issue, volume = volume or "0", ""
+
+    info = FilenameInfo(
+        alternate="",
+        annual="annual" in match["series"].casefold().split(),
+        archive=ext.removeprefix(".").casefold(),
+        c2c=False,
+        fcbd=False,
+        issue=issue,
+        issue_count="",
+        publisher="",
+        remainder="",
+        series=match["series"],
+        title="",
+        volume=volume,
+        volume_count="",
+        year="",
+        format=library_formats.get(match["format"], match["format"] or ""),
+    )
+    if match["series_year"].isdecimal():
+        info["series_year"] = match["series_year"]
+    return info
 
 
 protofolius_issue_number_scheme = {

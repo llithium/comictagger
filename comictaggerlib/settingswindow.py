@@ -318,6 +318,7 @@ class SettingsWindow(QtWidgets.QDialog):
             "volume",
             "volume_count",
             "year",
+            "series_year",
             "alternate",
             "publisher",
             "format",
@@ -327,7 +328,7 @@ class SettingsWindow(QtWidgets.QDialog):
             "c2c",
             "fcbd",
         ):
-            report += f"{item.title().replace('_', ' ')}: {dict(filename_info)[item]}\n"
+            report += f"{item.title().replace('_', ' ')}: {dict(filename_info).get(item, '')}\n"
         self.lblFilenameParserTest.setText(report)
 
     def addLiteralReplacement(self) -> None:

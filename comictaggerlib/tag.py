@@ -49,6 +49,7 @@ def identify_comic(
         border_crop_percent=config.Issue_Identifier__border_crop_percent,
         talker=talker,
         tpb_detection=config.Issue_Identifier__tpb_detection,
+        issue_assumed=not md.issue,
     )
     ii = IssueIdentifier(
         iio,
@@ -74,7 +75,7 @@ def identify_comic(
         online_results=matches,
         tags_read=tags_read,
     )
-    if result == IIResult.multiple_bad_cover_scores or (
+    if result in (IIResult.multiple_bad_cover_scores, IIResult.doubtful_good_match) or (
         result == IIResult.single_bad_cover_score and not config.Auto_Tag__save_on_low_confidence
     ):
         res.match_status = MatchStatus.low_confidence_match

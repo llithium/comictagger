@@ -55,3 +55,17 @@ def test_sort_series_results_honors_exact_match_preference():
     )
 
     assert sorted_results[0].id == "exact"
+
+
+def test_sort_series_results_puts_the_known_series_year_first():
+    results = [
+        series("2016", "Batman", 2016, 150),
+        series("2011", "Batman", 2011, 52),
+        series("1940", "Batman", 1940, 713),
+    ]
+
+    sorted_results = sort_series_results(
+        results, "Batman", 2018, sort_by_year=True, exact_matches_first=True, series_year=1940
+    )
+
+    assert [result.id for result in sorted_results] == ["1940", "2016", "2011"]
