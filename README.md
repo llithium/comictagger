@@ -13,7 +13,7 @@ ComicTagger is a Python and PyQt app for writing metadata to digital comics on m
 - Fix what auto-tag missed in one **Review** view. It sorts files into needs review, no match, errors and tagged, shows your cover next to the match, and lets you search by hand without extra windows. **Rename all** in the Tagged group renames everything that's done.
 - Edit tags by hand, with the open files shown as cards or a table.
 - Read and write ComicRack metadata (`ComicInfo.xml`) in CBZ archives.
-- Read CBR archives, with write support available through external [RAR tools](https://www.rarlab.com/download.htm).
+- Read CBR archives, and [write tags to them](#writing-to-cbr-files) with the external `rar` tool.
 - Rename files to match their tags, including [Kapowarr's file names](#kapowarr-compatible-renaming).
 - Use the GUI or CLI for tagging, renaming, and archive operations.
 
@@ -54,6 +54,23 @@ cd comictagger
 - **JPEG XL pages:** an app built with Python 3.15 can't open `.jxl` pages, because the JPEG XL add-on doesn't have a ready-made 3.15 version yet. If you need them, run `brew install python@3.14` and build with `PYTHON=python3.14 ./build.sh install`. All other image formats work.
 
 Successful [CI runs](https://github.com/llithium/comictagger/actions/workflows/build.yaml) also attach a DMG, kept for 14 days. GitHub often has no Apple Silicon machine free and cancels the Mac job before it starts, so a recent one may not be there.
+
+### Writing to CBR files
+
+Reading CBR files needs nothing extra on macOS, but only RARLab's own `rar` tool can write to them. Homebrew [disabled its `rar` package](https://formulae.brew.sh/cask/rar) on September 1, 2026, so install the tool yourself:
+
+1. Download RAR for macOS from [RARLab](https://www.rarlab.com/download.htm) and unpack it.
+2. RARLab doesn't have Apple check the tool, so macOS blocks a downloaded copy. If you trust it, unblock it and move it into place in Terminal:
+
+   ```bash
+   cd ~/Downloads/rar
+   xattr -c rar
+   mv rar /opt/homebrew/bin/
+   ```
+
+3. Restart ComicTagger.
+
+You can keep `rar` in another folder if you choose it in **Preferences → RAR Tools**. To tag these comics without `rar`, select them and use **File → Export as Zip Archive** to make CBZ copies. If only some CBR files are marked read-only, those files are locked on disk, and `rar` won't change that.
 
 ### From source
 

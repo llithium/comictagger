@@ -669,3 +669,28 @@ def test_comic_check_does_not_reopen_a_zip_already_validated(tmp_comic, monkeypa
     archive.rename(tmp_comic.path.with_name("renamed.cbz"))
     assert archive.seems_to_be_a_comic_archive()
     assert len(calls) == 1
+
+
+@pytest.mark.skipif(not comicapi.archivers.rar.rar_support, reason="rar support")
+@pytest.mark.parametrize(
+    "rar_works, read_only, reason",
+    [
+        (True, "", ""),
+        (False, "", "ComicTagger needs the rar program to write to this file."),
+        (True, "comic.cbr", "This file is locked (read-only) on disk."),
+        (True, "folder", "The folder this file is in is read-only."),
+    ],
+)
+def test_read_only_reason(monkeypatch, tmp_path, rar_works, read_only, reason):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    path = folder / "comic.cbr"
+    shutil.copy(datadir / "fake_cbr.cbr", path)
+    monkeypatch.setattr(comicapi.archivers.rar.RarArchiver, "exe", "rar")
+    monkeypatch.setattr(comicapi.archivers.rar.RarArchiver, "is_writable", lambda self: rar_works)
+    monkeypatch.setattr(comicapi.comicarchive.os, "access", lambda path, mode: pathlib.Path(path).name != read_only)
+
+    archive = comicapi.comicarchive.ComicArchive(path)
+
+    assert archive.read_only_reason() == reason
+    assert archive.is_writable() is not bool(reason)

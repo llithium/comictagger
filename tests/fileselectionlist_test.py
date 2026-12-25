@@ -9,9 +9,10 @@ import pytest
 QtCore = pytest.importorskip("PyQt6.QtCore")
 QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
 
-from comictaggerlib.fileselectionlist import FileSelectionList, PreparedPathItem
+from comicapi.archivers.rar import RarArchiver
+from comictaggerlib.fileselectionlist import FileSelectionList, PreparedPathItem, prepare_path_item
 from comictaggerlib.resulttypes import Action, OnlineMatchResults, Result, Status
-from testing.filenames import cbz_path
+from testing.filenames import cbz_path, datadir
 
 
 def test_cancelling_archive_change_restores_selection(tmp_path, config, qtbot) -> None:
@@ -495,3 +496,30 @@ def test_rows_are_found_after_sorting_and_removing(tmp_path, config, qtbot) -> N
     assert found is archive
     assert file_list.get_archive_by_row(row) is archive
     check()
+
+
+@pytest.mark.parametrize("rar_works, locked, warned", [(True, False, 0), (True, True, 0), (False, False, 1)])
+def test_rar_warning_only_shows_without_a_working_rar(
+    monkeypatch, tmp_path, config, qtbot, rar_works, locked, warned
+) -> None:
+    pytest.importorskip("rarfile")
+    monkeypatch.setattr(RarArchiver, "is_writable", lambda self: rar_works)
+    monkeypatch.setattr("comicapi.comicarchive.os.access", lambda path, mode: not locked)
+    dialogs = []
+    monkeypatch.setattr(
+        "comictaggerlib.fileselectionlist.OptionalMessageDialog.msg_no_checkbox",
+        lambda parent, title, message: dialogs.append(message),
+    )
+    path = tmp_path / "comic.cbr"
+    shutil.copy(datadir / "fake_cbr.cbr", path)
+    file_list = FileSelectionList(None, config[0], lambda _title, _description: True)
+    qtbot.addWidget(file_list)
+
+    file_list._finish_path_load([prepare_path_item(str(path), "", "")])
+
+    row, archive = file_list.get_current_list_row(str(path))
+    assert file_list.twList.item(row, FileSelectionList.readonlyColNum).data(QtCore.Qt.ItemDataRole.UserRole) is (
+        locked or not rar_works
+    )
+    assert len(dialogs) == warned
+    assert not any("brew install" in message for message in dialogs)
