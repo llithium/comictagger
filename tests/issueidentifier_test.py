@@ -496,9 +496,22 @@ def test_a_misspelled_title_is_settled_by_the_cover_and_year(identify):
     assert identify(talker, series="Gen31", issue="1") == (Found.doubtful_good_match, ["right"])
 
 
-def test_a_misspelled_title_needs_the_same_cover(identify):
-    talker = FakeTalker(entry("1", "Gen 13", 1995, 1996, 0b1111111111))
-    assert identify(talker, series="Gen31", issue="1", year=1996) == (Found.no_matches, [])
+@pytest.mark.parametrize(
+    "different_bits, expected",
+    [
+        (8, (Found.single_good_match, ["1"])),
+        (9, (Found.doubtful_good_match, ["1"])),
+        (12, (Found.no_matches, [])),
+    ],
+)
+def test_a_misspelled_title_needs_the_same_cover(identify, different_bits, expected):
+    talker = FakeTalker(entry("1", "Gen 13", 1995, 1996, (1 << different_bits) - 1))
+    assert identify(talker, series="Gen31", issue="1", year=1996) == expected
+
+
+def test_a_foreign_edition_from_the_next_year_is_left_for_review(identify):
+    talker = FakeTalker(entry("es", "Hellboy: Semilla de Destrucción", 1995, 1995, 0b11111, number="2", count=4))
+    assert identify(talker, series="Hellboy", issue="2", year=1994) == (Found.doubtful_good_match, ["es"])
 
 
 def test_a_guessed_issue_number_prefers_the_series_of_one(identify, identifier):

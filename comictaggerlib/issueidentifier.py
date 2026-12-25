@@ -296,11 +296,12 @@ class IssueIdentifier:
     ) -> tuple[list[IssueResult], bool]:
         """Issues with the same cover art, in case the title or year in the filename is wrong.
 
-        Reprints share their covers, so unless the year is right the match is doubtful (the second value returned).
+        Reprints and foreign editions share their covers, often a year later, so unless the cover is the same art and
+        the year is exactly right the match is doubtful (the second value returned).
         """
         seen = {issue.issue_id for _, issue in known}
 
-        def same_art(search: SearchKeys, *, loose_title: bool) -> list[IssueResult]:
+        def similar_art(search: SearchKeys, *, loose_title: bool) -> list[IssueResult]:
             issues = [
                 each
                 for each in self._search_for_issues(search, loose_title=loose_title)
@@ -308,21 +309,25 @@ class IssueIdentifier:
             ]
             seen.update(issue.issue_id for _, issue in issues)
             matches = self._cover_matching(images, extra_images, issues)[0] if issues else []
-            return [match for match in matches if match.distance <= SAME_ART_SCORE]
+            matches = [match for match in matches if match.distance < self.min_alternate_score_thresh]
+            return [match for match in matches if match.distance <= SAME_ART_SCORE] or matches
 
         self.log_msg(f"No good match for {terms['series']}. Trying similar titles.")
-        if matches := same_art(terms, loose_title=True):
+        if matches := similar_art(terms, loose_title=True):
             year, series_year = terms["year"], terms["series_year"]
-            right_year = all(
-                (year is not None and match.md.year in (year, year + 1))
-                or (series_year is not None and match.series.start_year == series_year)
+            certain = all(
+                match.distance <= SAME_ART_SCORE
+                and (
+                    (year is not None and match.md.year == year)
+                    or (series_year is not None and match.series.start_year == series_year)
+                )
                 for match in matches
             )
-            return matches, not right_year
+            return matches, not certain
 
         if terms["year"] is not None:
             self.log_msg(f"No good match from {terms['year']}. Trying issues from other years.")
-            matches = same_art({**terms, "year": None}, loose_title=False)
+            matches = similar_art({**terms, "year": None}, loose_title=False)
         return matches, bool(matches)
 
     def _has_good_match(self, matches: list[IssueResult]) -> bool:
