@@ -35,10 +35,11 @@ from comicapi import utils
 from comicapi.comicarchive import ComicArchive, archivers, load_archive_plugins, load_tag_plugins
 from comicapi.genericmetadata import GenericMetadata
 from comictaggerlib.ctsettings import ct_ns
+from comictaggerlib.filerenamer import same_folder
 from comictaggerlib.graphics import graphics_path
 from comictaggerlib.optionalmsgdialog import OptionalMessageDialog
 from comictaggerlib.resulttypes import OnlineMatchResults
-from comictaggerlib.ui import ui_path
+from comictaggerlib.ui import qtutils, ui_path
 from comictaggerlib.ui.rarhelp import LINUX_RAR_HELP, MAC_RAR_HELP, WINDOWS_RAR_HELP
 from comictaggerlib.workspacestyle import DEFAULT_COLORS, ElidedLabel, Painter, ThumbnailCache
 
@@ -75,6 +76,8 @@ LOAD_BATCH_INTERVAL = 0.15
 # they keep their path here, and PENDING_ROLE says why they're waiting ("cloud" or "reading").
 PATH_ROLE = QtCore.Qt.ItemDataRole.UserRole + 1
 PENDING_ROLE = QtCore.Qt.ItemDataRole.UserRole + 2
+# On a row's folder item: the folder the file was opened from, once a rename has moved it somewhere else.
+MOVED_FROM_ROLE = QtCore.Qt.ItemDataRole.UserRole + 3
 
 
 def comic_extensions() -> frozenset[str]:
@@ -582,7 +585,7 @@ class FileSelectionList(QtWidgets.QWidget):
         self.update_minimum_height()
 
     def statuses(self, row: int) -> list[tuple[str, str]]:
-        """The chips a card shows for a row: unsaved edits, read-only, the Auto-Tag result and tags."""
+        """The chips a card shows for a row: unsaved edits, read-only, moved, the Auto-Tag result and tags."""
         chips: list[tuple[str, str]] = []
         pending = self.row_pending(row)
         if pending:
@@ -592,6 +595,9 @@ class FileSelectionList(QtWidgets.QWidget):
         readonly = self.twList.item(row, self.readonlyColNum)
         if readonly is not None and readonly.data(QtCore.Qt.ItemDataRole.UserRole):
             chips.append(("Read-only", "bad"))
+        folder = self.twList.item(row, self.folderColNum)
+        if folder is not None and folder.data(MOVED_FROM_ROLE):
+            chips.append(("Moved", "acc"))
         match = self.twList.item(row, self.matchColNum)
         match_text = match.text() if match is not None else ""
         if match_text:
@@ -1295,8 +1301,18 @@ class FileSelectionList(QtWidgets.QWidget):
             filename_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, item_text)
 
             item_text = os.path.split(ca.path)[0]
+            # An archive only changes folder in the list when a rename moves it.
+            moved_from = folder_item.data(MOVED_FROM_ROLE) or folder_item.text()
             folder_item.setText(item_text)
-            folder_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, item_text)
+            if same_folder(moved_from, item_text):
+                folder_item.setData(MOVED_FROM_ROLE, None)
+                qtutils.clear_moved(folder_item, item_text)
+            else:
+                moved_text = f"Moved from {moved_from}\nto {item_text}"
+                folder_item.setData(MOVED_FROM_ROLE, moved_from)
+                qtutils.mark_moved(folder_item, moved_text)
+                # The card view only has the file name's tooltip.
+                filename_item.setToolTip(f"{filename_item.text()}\n{moved_text}")
 
             item_text = ca.archiver.name()
             type_item.setText(item_text)

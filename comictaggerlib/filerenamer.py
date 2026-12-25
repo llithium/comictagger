@@ -145,6 +145,16 @@ def get_rename_dir(ca: ComicArchive, rename_dir: str | pathlib.Path | None) -> p
     return folder
 
 
+def same_folder(first: str | pathlib.Path, second: str | pathlib.Path) -> bool:
+    """Whether two paths name the same folder, however they're spelled (symlinks, letter case)."""
+    if pathlib.Path(first) == pathlib.Path(second):
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except OSError:  # one of them doesn't exist (yet, or any more)
+        return False
+
+
 class MissingRenameDirectory(ValueError):
     pass
 
@@ -178,6 +188,11 @@ class RenamePlan:
     @property
     def target(self) -> pathlib.Path:
         return self.folder / self.name
+
+    @property
+    def moves(self) -> bool:
+        """Whether this rename puts the archive in a different folder. The name can include subfolders."""
+        return not same_folder(self.target.parent, self.archive.path.parent)
 
     def available_target(self) -> pathlib.Path:
         return self.target if self.target == self.archive.path else unique_file(self.target)

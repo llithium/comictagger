@@ -13,6 +13,7 @@ from PyQt6 import QtWidgets
 from comicapi.comicarchive import ComicArchive
 from comicapi.genericmetadata import GenericMetadata
 from comictaggerlib.cli import CLI
+from comictaggerlib.filerenamer import same_folder
 from comictaggerlib.renamewindow import OptionalMessageDialog, RenameWindow
 from comictaggerlib.resulttypes import Status
 from comictaggerlib.settingswindow import SettingsWindow
@@ -215,3 +216,85 @@ def test_rename_window_move_toggle_is_locked_on_with_only_move(config, tmp_path,
     assert rename.cbxMoveFiles.isChecked()
     assert not rename.cbxMoveFiles.isEnabled()
     assert not rename.cbxKapowarrNaming.isEnabled()
+
+
+def test_rename_window_marks_only_files_that_change_folder(config, tmp_path, tmp_comic, qtbot):
+    settings = config.values
+    settings.File_Rename__template = "{series}"
+    settings.File_Rename__kapowarr_naming = False
+    settings.File_Rename__move = False
+    settings.File_Rename__only_move = False
+    library = tmp_path / "library"
+    library.mkdir()
+    settings.File_Rename__dir = str(library)
+    settings.Runtime_Options__tags_read = ["cr"]
+    already_there = library / "second.cbz"
+    shutil.copyfile(tmp_comic.path, already_there)
+    second = ComicArchive(already_there)
+    assert tmp_comic.write_tags(GenericMetadata(series="Moving"), "cr")
+    assert second.write_tags(GenericMetadata(series="Staying"), "cr")
+    source = tmp_comic.path.parent
+
+    parent = QtWidgets.QWidget()
+    qtbot.addWidget(parent)
+    rename = RenameWindow(parent, [tmp_comic, second], ["cr"], config, {})
+
+    def marked() -> dict[str, bool]:
+        rows = range(rename.twList.rowCount())
+        return {rename.twList.item(row, 2).text(): rename.twList.item(row, 0).font().bold() for row in rows}
+
+    assert marked() == {"Moving.cbz": False, "Staying.cbz": False}
+    assert rename.lblMoves.isHidden()
+
+    rename.cbxMoveFiles.setChecked(True)
+    assert marked() == {"Moving.cbz": True, "Staying.cbz": False}
+    assert not rename.lblMoves.isHidden()
+    assert rename.lblMoves.text() == "1 of 2 files will move to a different folder."
+    tooltips = [rename.twList.item(row, 0).toolTip() for row in range(2)]
+    assert f"Moves from {source}\nto {library}" in tooltips
+
+    rename.accept()
+    assert (library / "Moving.cbz").is_file()
+    assert (library / "Staying.cbz").is_file()
+    assert rename.move_summary() == f"Moved 1 file to {library}"
+
+
+def test_template_subfolders_count_toward_a_move(config, tmp_path, tmp_comic, qtbot):
+    settings = config.values
+    settings.File_Rename__template = "{series}/{issue}"
+    settings.File_Rename__issue_number_padding = 1
+    settings.File_Rename__kapowarr_naming = False
+    settings.File_Rename__move = True
+    settings.File_Rename__only_move = False
+    library = tmp_path / "library"
+    settings.File_Rename__dir = str(library)
+    settings.Runtime_Options__tags_read = ["cr"]
+    assert tmp_comic.write_tags(GenericMetadata(series="Vampirella", issue="1"), "cr")
+    filed_path = library / "Vampirella" / "one.cbz"
+    filed_path.parent.mkdir(parents=True)
+    shutil.copyfile(tmp_comic.path, filed_path)
+    parent = QtWidgets.QWidget()
+    qtbot.addWidget(parent)
+
+    moving = RenameWindow(parent, [tmp_comic], ["cr"], config, {})
+    assert moving.lblMoves.text() == "This file will move to a different folder."
+    assert str(library / "Vampirella") in moving.twList.item(0, 0).toolTip()
+
+    # This one is already in the folder its name asks for, so only its name changes.
+    staying = RenameWindow(parent, [ComicArchive(filed_path)], ["cr"], config, {})
+    assert staying.lblMoves.isHidden()
+    assert not staying.twList.item(0, 0).font().bold()
+
+
+def test_same_folder_sees_through_symlinks(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    assert same_folder(real, link)
+    assert not same_folder(real, tmp_path)
+    assert not same_folder(real, tmp_path / "missing")

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import pathlib
 from collections.abc import Callable
 
 import settngs
@@ -70,6 +71,8 @@ class RenameWindow(QtWidgets.QDialog):
         self.rename_plans: list[RenamePlan] = []
         self.rename_example = rename_example
         self.tag_names_changed = False
+        # The folder each moved archive went to, filled in once the renames are done.
+        self.moved_to: list[pathlib.Path] = []
 
         self.btnSettings.clicked.connect(self.modify_settings)
         self.cbxMoveFiles.toggled.connect(self.move_files_toggled)
@@ -106,7 +109,9 @@ class RenameWindow(QtWidgets.QDialog):
     def do_preview(self) -> None:
         self.twList.setRowCount(0)
         self.rename_plans.clear()
+        self.lblMoves.hide()
         plans = []
+        moves = 0
         errors = False
         self.twList.setSortingEnabled(False)
         for ca in self.comic_archive_list:
@@ -151,6 +156,7 @@ class RenameWindow(QtWidgets.QDialog):
                 plans.append(plan)
                 folder = plan.folder
                 new_name = plan.name
+            moving = error is None and plan.moves
 
             row = self.twList.rowCount()
             self.twList.insertRow(row)
@@ -163,6 +169,9 @@ class RenameWindow(QtWidgets.QDialog):
             self.twList.setItem(row, 0, folder_item)
             folder_item.setText(item_text)
             folder_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, item_text)
+            if moving:
+                moves += 1
+                qtutils.mark_moved(folder_item, f"Moves from {ca.path.parent}\nto {plan.target.parent}")
 
             item_text = str(ca.path.name)
             old_name_item.setFlags(QtCore.Qt.ItemFlag.ItemIsSelectable | QtCore.Qt.ItemFlag.ItemIsEnabled)
@@ -180,6 +189,14 @@ class RenameWindow(QtWidgets.QDialog):
             new_name_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, new_name)
 
         self.rename_plans = plans
+        if moves:
+            total = len(self.comic_archive_list)
+            self.lblMoves.setText(
+                f"{moves} of {total} files will move to a different folder."
+                if total > 1
+                else "This file will move to a different folder."
+            )
+            self.lblMoves.show()
 
         # Adjust column sizes
         self.twList.setVisible(False)
@@ -206,6 +223,15 @@ class RenameWindow(QtWidgets.QDialog):
         self.tag_names_changed |= self.settingswin.tag_names_changed
         self.sync_quick_toggles()
         self.do_preview()
+
+    def move_summary(self) -> str:
+        """Where the finished rename moved files, or nothing if they all stayed in their folders."""
+        if not self.moved_to:
+            return ""
+        count = len(self.moved_to)
+        folders = set(self.moved_to)
+        destination = str(self.moved_to[0]) if len(folders) == 1 else f"{len(folders)} folders"
+        return f"Moved {count} {'file' if count == 1 else 'files'} to {destination}"
 
     def accept(self) -> None:
         if not self.rename_plans:
@@ -236,7 +262,10 @@ class RenameWindow(QtWidgets.QDialog):
             target = plan.target
             try:
                 target = plan.available_target()
+                moves = plan.moves
                 plan.apply(target)
+                if moves:
+                    self.moved_to.append(target.parent)
             except OSError as e:
                 logger.exception("Failed to rename comic archive: %s", archive.path)
                 failed_renames.append((str(archive.path), str(target), e))
