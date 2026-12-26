@@ -21,6 +21,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from comicapi import utils
 from comicapi.comicarchive import ComicArchive, tags
 from comicapi.genericmetadata import GenericMetadata
+from comictaggerlib.cbrconvert import can_save_tags, conversion_note
 from comictaggerlib.coverimagewidget import CoverImageWidget
 from comictaggerlib.ctsettings import ct_ns
 from comictaggerlib.md import parse_archive_filename, prepare_metadata, read_configured_tags, write_selected_tags
@@ -80,10 +81,14 @@ def _matches_reason(result: Result) -> str:
     return "1 possible match" if count == 1 else f"{count} possible matches"
 
 
+def _with_note(reason: str, note: str) -> str:
+    return f"{reason}, {note}" if note else reason
+
+
 def classify(result: Result) -> tuple[Outcome, str] | None:
     """The review group and reason for one archive's result, or None for results the review doesn't show."""
     if result.status == Status.success and result.action == Action.save:
-        return Outcome.tagged, "Tagged"
+        return Outcome.tagged, _with_note("Tagged", conversion_note(result.original_path, result.current_path))
     if result.status == Status.read_failure:
         return Outcome.error, "Couldn't read existing tags"
     if result.status == Status.write_failure and result.action == Action.save:
@@ -105,12 +110,14 @@ def make_item(result: Result, archive: ComicArchive) -> ReviewItem | None:
     return ReviewItem(archive, found[0], found[1], result) if found is not None else None
 
 
-def skipped_item(archive: ComicArchive) -> ReviewItem | None:
+def skipped_item(archive: ComicArchive, config: ct_ns) -> ReviewItem | None:
     """The run skips read-only archives without recording a result, so they're added when it ends."""
-    return None if archive.is_writable() else ReviewItem(archive, Outcome.error, "File is read-only")
+    return None if can_save_tags(archive, config) else ReviewItem(archive, Outcome.error, "File is read-only")
 
 
-def build_review_items(match_results: OnlineMatchResults, archives: Iterable[ComicArchive]) -> list[ReviewItem]:
+def build_review_items(
+    match_results: OnlineMatchResults, archives: Iterable[ComicArchive], config: ct_ns
+) -> list[ReviewItem]:
     """Sort the archives of a finished run into review groups, keeping the run's order inside each group."""
     results = [
         *match_results.good_matches,
@@ -121,11 +128,11 @@ def build_review_items(match_results: OnlineMatchResults, archives: Iterable[Com
         *match_results.fetch_data_failures,
         *match_results.read_failures,
     ]
-    by_path = {result.original_path: result for result in results}
+    by_path = {result.current_path: result for result in results}
     items = []
     for archive in archives:
         result = by_path.get(archive.path)
-        item = make_item(result, archive) if result is not None else skipped_item(archive)
+        item = make_item(result, archive) if result is not None else skipped_item(archive, config)
         if item is not None:
             items.append(item)
     return items
@@ -169,6 +176,7 @@ class WriteOutcome:
     title: str = ""
     message: str = ""
     level: str = "critical"
+    note: str = ""  # what else the save did, such as converting the file
 
 
 def write_match(ca: ComicArchive, issue_id: str, config: ct_ns, talker: ComicTalker) -> WriteOutcome:
@@ -194,12 +202,13 @@ def write_match(ca: ComicArchive, issue_id: str, config: ct_ns, talker: ComicTal
     if ct_md is None or ct_md.is_empty:
         return WriteOutcome(title="Network Issue", message="Could not retrieve issue details!")
     md = prepare_metadata(md, ct_md, config)
-    return write_tags(ca, md, config.Runtime_Options__tags_write)
+    return write_tags(ca, md, config)
 
 
-def write_tags(ca: ComicArchive, md: GenericMetadata, tag_ids: Iterable[str], again: bool = False) -> WriteOutcome:
+def write_tags(ca: ComicArchive, md: GenericMetadata, config: ct_ns, again: bool = False) -> WriteOutcome:
     """Write already prepared tags to the archive. Safe to run on a worker thread."""
-    _, failed = write_selected_tags(ca, md, tag_ids)
+    original_path = ca.path
+    _, failed = write_selected_tags(ca, md, config.Runtime_Options__tags_write, config)
     ca.reset_cache()
     if failed is not None:
         return WriteOutcome(
@@ -207,7 +216,7 @@ def write_tags(ca: ComicArchive, md: GenericMetadata, tag_ids: Iterable[str], ag
             message=f"Saving {tags[failed].name()} tags to the archive failed{' again' if again else ''}!",
             level="warning",
         )
-    return WriteOutcome(md=md)
+    return WriteOutcome(md=md, note=conversion_note(original_path, ca.path))
 
 
 def _shortcut(widget: QtWidgets.QWidget, keys: str, slot: Callable[[], object]) -> QtGui.QShortcut:
@@ -886,7 +895,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         config: ct_ns,
         talker: ComicTalker,
     ) -> None:
-        self.items = build_review_items(match_results, archives)
+        self.items = build_review_items(match_results, archives, config)
         self._set_source(config, talker)
         first = next((o for o in Outcome if self.items_in(o)), Outcome.tagged)
         self._outcome = first
@@ -938,7 +947,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
 
     def add_result(self, result: Result) -> None:
         """Show one archive's outcome as soon as the run has it, without disturbing what's being reviewed."""
-        archive = next((a for a in self._run_archives if a.path == result.original_path), None)
+        archive = next((a for a in self._run_archives if a.path == result.current_path), None)
         item = make_item(result, archive) if archive is not None else None
         if item is None:
             return
@@ -968,7 +977,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
         self.waitLabel.hide()
         for archive in self._run_archives:
             if self.item_for(archive) is None:
-                item = skipped_item(archive)
+                item = skipped_item(archive, self.config) if self.config is not None else None
                 if item is not None:
                     self.items.append(item)
         if not self.items_in(self._outcome) and not self._searching():
@@ -1085,8 +1094,8 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
             return
         if item.can_retry_write:
             assert item.result is not None and item.result.md is not None
-            md, tag_ids = item.result.md, list(self.config.Runtime_Options__tags_write)
-            self._write_in_background(item, "Written on retry", lambda: write_tags(item.archive, md, tag_ids, True))
+            md, config = item.result.md, self.config
+            self._write_in_background(item, "Written on retry", lambda: write_tags(item.archive, md, config, True))
             return
         match = self.current_candidate()
         if match is None or self.talker is None:
@@ -1138,7 +1147,7 @@ class AutoTagReviewPanel(QtWidgets.QWidget):
             item.result.md = outcome.md
         self._thumbs.forget(item.archive.path)
         if item in self.items:
-            self.resolve(item, resolution)
+            self.resolve(item, _with_note(resolution, outcome.note))
         self.matchesWritten.emit([item.archive])
 
     def _show_saving(self) -> None:

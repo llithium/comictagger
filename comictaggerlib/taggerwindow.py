@@ -49,6 +49,7 @@ from comictaggerlib.autotagprogresswindow import AutoTagProgressWindow, AutoTagT
 from comictaggerlib.autotagreview import AutoTagReviewPanel
 from comictaggerlib.autotagstartwindow import AutoTagSettings, AutoTagStartWindow
 from comictaggerlib.cbltransformer import CBLTransformer
+from comictaggerlib.cbrconvert import can_save_tags, conversion_note, will_convert
 from comictaggerlib.coverimagewidget import CoverImageWidget
 from comictaggerlib.crediteditorwindow import CreditEditorWindow
 from comictaggerlib.ctsettings import ct_ns
@@ -562,7 +563,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
         tag_names = ", ".join(
             tags[tag].name() for tag in self.config[0].Runtime_Options__tags_write if tag in tags and tags[tag].enabled
         )
-        read_only_reason = ca.read_only_reason() if ca is not None else ""
+        read_only_reason = ca.read_only_reason() if ca is not None and not self.can_save(ca) else ""
         read_only = bool(read_only_reason)
         self.editorHeader.show_comic(title, " · ".join(d for d in details if d), read_only, tag_names)
         if read_only:
@@ -742,7 +743,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
         if self.dirty_flag:
             mod_str = " [modified]"
 
-        if not self.comic_archive.is_writable():
+        if not self.can_save(self.comic_archive):
             ro_str = " [read only]"
 
         self.setWindowTitle(f"{self.appName} - {self.comic_archive.path}{mod_str}{ro_str}")
@@ -1005,7 +1006,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
 
     def update_menus(self) -> None:
         enabled = self.comic_archive is not None
-        writeable = self.comic_archive is not None and self.comic_archive.is_writable()
+        writeable = self.comic_archive is not None and self.can_save(self.comic_archive)
         blank_draft = not enabled and self.dirty_flag
         self.actionWrite_Tags.setText("Choose archive…" if blank_draft else "Save tags")
         self.actionWrite_Tags.setEnabled(enabled or blank_draft)
@@ -1623,7 +1624,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
             if self.dirty_flag:
                 self.select_file()
             return
-        if not self.comic_archive.is_writable():
+        if not self.can_save(self.comic_archive):
             self._toast(
                 "Unable to write Tags", f"{self.comic_archive.read_only_reason()}\n{self.comic_archive.path}", 5000
             )
@@ -1644,7 +1645,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
         dialog.setWindowTitle("Save tags")
         dialog.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         dialog.setText(f"Save {formats} tags to {archive.path.name}?")
-        dialog.setInformativeText(self.with_write_notice(""))
+        dialog.setInformativeText(self.with_write_notice(self.conversion_notice([archive])))
         save = dialog.addButton("Save tags", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
         cancel = dialog.addButton(QtWidgets.QMessageBox.StandardButton.Cancel)
         dialog.setDefaultButton(cancel)
@@ -1661,6 +1662,20 @@ class TaggerWindow(QtWidgets.QMainWindow):
         dialog.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 
+    def can_save(self, archive: ComicArchive) -> bool:
+        return can_save_tags(archive, self.config[0])
+
+    def conversion_notice(self, archives: list[ComicArchive]) -> str:
+        """Say what will happen to the CBR files among the archives when their tags are saved."""
+        converted = [archive for archive in archives if will_convert(archive, self.config[0])]
+        if not converted:
+            return ""
+        if len(archives) == 1:
+            return "This CBR will be converted to CBZ, and the original moved to the Trash."
+        if len(converted) == 1:
+            return "1 CBR will be converted to CBZ if it's tagged, and the original moved to the Trash."
+        return f"{len(converted)} CBR files will be converted to CBZ as they're tagged, and the originals moved to the Trash."
+
     def with_write_notice(self, message: str) -> str:
         if self.config[0].Dialog_Flags__show_disclaimer:
             notice = "Saving tag changes gives the archive a new file hash. Use a copy if another app relies on the original hash."
@@ -1675,11 +1690,12 @@ class TaggerWindow(QtWidgets.QMainWindow):
             OptionalMessageDialog.warning(self, "Save failed", "Select at least one tag format to write.")
             return False
         save_error = None
+        original_path = self.comic_archive.path
         reloaded_metadata = self.metadata
         QtWidgets.QApplication.setOverrideCursor(QtGui.QCursor(QtCore.Qt.CursorShape.WaitCursor))
         try:
             self.form_to_metadata()
-            _, failed_tag = write_selected_tags(self.comic_archive, self.metadata, write_tag_ids)
+            _, failed_tag = write_selected_tags(self.comic_archive, self.metadata, write_tag_ids, self.config[0])
             if failed_tag is not None:
                 save_error = f"The tag save operation seemed to fail for: {tags[failed_tag].name()}"
             else:
@@ -1696,13 +1712,16 @@ class TaggerWindow(QtWidgets.QMainWindow):
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
 
-        row, _ = self.fileSelectionList.get_current_list_row(str(self.comic_archive.path))
+        note = conversion_note(original_path, self.comic_archive.path)
+        if note:
+            self.statusBar().showMessage(f"{original_path.name} was {note}", 10000)
         if save_error is not None:
             # Earlier formats may already be on disk. Keep the editor intact for retry.
             try:
-                self.fileSelectionList.update_row(row)
+                self.fileSelectionList.update_archive(self.comic_archive)
                 self.update_info_box()
                 self.update_menus()
+                self.update_app_title()
             except Exception:
                 logger.exception("Failed to refresh archive status after a save error")
             OptionalMessageDialog.warning(self, "Save failed", save_error)
@@ -1710,9 +1729,11 @@ class TaggerWindow(QtWidgets.QMainWindow):
 
         self.config[0].Dialog_Flags__show_disclaimer = False
         self.metadata = reloaded_metadata
-        self.fileSelectionList.update_row(row)
+        self.fileSelectionList.update_archive(self.comic_archive)
         self.update_ui_for_archive()
         self.autoTagReview.mark_fixed(self.comic_archive)
+        if note:
+            self.autoTagReview.names_changed()
         if self.auto_tag_running():
             self.autotagthread.skip_paths.add(self.comic_archive.path)
         return True
@@ -1931,6 +1952,10 @@ class TaggerWindow(QtWidgets.QMainWindow):
 
     def settings_accept(self) -> None:
         self.config = self.settingswin.config
+        self.fileSelectionList.config = self.config[0]
+        self.fileSelectionList.update_rar_rows()
+        self.update_menus()
+        self.update_app_title()
         if self.settingswin.tag_names_changed:
             self.populate_tag_names()
             self.adjust_tags_combo()
@@ -2330,7 +2355,9 @@ class TaggerWindow(QtWidgets.QMainWindow):
             self.config[0],
             self.with_write_notice(
                 f"You have selected {len(ca_list)} archive(s) to automatically identify and write "
-                + f"{tag_names} tags to.\n\nPlease choose config below, and select OK to Auto-Tag."
+                + f"{tag_names} tags to.\n\n"
+                + (f"{notice}\n\n" if (notice := self.conversion_notice(ca_list)) else "")
+                + "Please choose config below, and select OK to Auto-Tag."
             ),
         )
 
@@ -2386,11 +2413,16 @@ class TaggerWindow(QtWidgets.QMainWindow):
 
     def auto_tag_result(self, result: Result) -> None:
         """Show one archive's outcome while the rest of the run continues."""
+        moved = next((ca for ca in self.autotagthread.ca_list if ca.path == result.current_path), None)
+        if moved is not None and result.renamed_path is not None:
+            self.fileSelectionList.update_archive(moved)
+            if moved is self.comic_archive:
+                self.update_app_title()
         self.autoTagReview.add_result(result)
         single = OnlineMatchResults()
         single.record(result)
         self.fileSelectionList.show_auto_tag_results(single)
-        row, archive = self.fileSelectionList.get_current_list_row(str(result.original_path))
+        row, archive = self.fileSelectionList.get_current_list_row(str(result.current_path))
         if row >= 0:
             self.fileSelectionList.update_row(row)
             if archive is self.comic_archive and not self.dirty_flag:
@@ -2444,7 +2476,14 @@ class TaggerWindow(QtWidgets.QMainWindow):
         logger.info(summary)
         if self.autoTagReview.running:
             self.autoTagReview.finish_run()
-            self.statusBar().showMessage(self.autoTagReview.summary())
+            status = self.autoTagReview.summary()
+            kept = sum(
+                result.renamed_path is not None and result.original_path.exists()
+                for result in match_results.good_matches
+            )
+            if kept:
+                status += f". {kept} converted CBR {'file' if kept == 1 else 'files'} couldn't be moved to the Trash"
+            self.statusBar().showMessage(status)
         else:
             self.show_auto_tag_review(match_results, config=config, archives=archives)
 
@@ -2547,6 +2586,8 @@ class TaggerWindow(QtWidgets.QMainWindow):
 
     def review_matches_written(self, archives: list[ComicArchive]) -> None:
         config = self.autoTagReview.config
+        for archive in archives:
+            self.fileSelectionList.update_archive(archive)  # saving may have turned a CBR into a CBZ
         if config is not None and config.internal__remove_archive_after_successful_match:
             self.fileSelectionList.remove_archive_list(archives)
             self.autoTagReview.remove_archives(archives)
@@ -2572,8 +2613,10 @@ class TaggerWindow(QtWidgets.QMainWindow):
             return True
         with self.fileSelectionList.defer_path_loads():
             buttons = QtWidgets.QMessageBox.StandardButton.Cancel | QtWidgets.QMessageBox.StandardButton.Discard
-            if self.comic_archive is not None and self.comic_archive.is_writable():
+            if self.comic_archive is not None and self.can_save(self.comic_archive):
                 buttons |= QtWidgets.QMessageBox.StandardButton.Save
+                if notice := self.conversion_notice([self.comic_archive]):
+                    desc = f"{desc}\n\nIf you save: {notice[0].lower()}{notice[1:]}"
                 desc = self.with_write_notice(desc)
             reply = QtWidgets.QMessageBox.question(
                 self,
@@ -2708,6 +2751,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
         self._reload_page(renamed)
         self.autoTagReview.names_changed()
         self.config = self.rename_window.config
+        self.fileSelectionList.config = self.config[0]
         summary = self.rename_window.move_summary()
         if not summary and renamed and self.in_review():
             summary = f"Renamed {len(renamed)} {'file' if len(renamed) == 1 else 'files'}"
@@ -2748,7 +2792,7 @@ class TaggerWindow(QtWidgets.QMainWindow):
         draft.page_count = None
         merged = original.copy()
         merged.overlay(draft, merge_lists=True)
-        review = DraftReview(self, archive.path.name, original, merged, archive.is_writable())
+        review = DraftReview(self, archive.path.name, original, merged, self.can_save(archive))
         result = review.exec()
         review.deleteLater()
         if result == QtWidgets.QDialog.DialogCode.Accepted:

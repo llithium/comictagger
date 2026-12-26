@@ -451,6 +451,7 @@ class SettingsWindow(QtWidgets.QDialog):
 
         self.cbxCheckForNewVersion.setChecked(self.config[0].General__check_for_new_version)
         self.cbxPromptOnSave.setChecked(self.config[0].General__prompt_on_save)
+        self.cbxConvertCbr.setChecked(self.config[0].General__convert_cbr_to_cbz)
 
         self.cbFilenameParser.setCurrentText(self.config[0].Filename_Parsing__filename_parser)
         self.cbxRemoveC2C.setChecked(self.config[0].Filename_Parsing__remove_c2c)
@@ -585,6 +586,7 @@ class SettingsWindow(QtWidgets.QDialog):
 
         self.config[0].General__check_for_new_version = self.cbxCheckForNewVersion.isChecked()
         self.config[0].General__prompt_on_save = self.cbxPromptOnSave.isChecked()
+        self.config[0].General__convert_cbr_to_cbz = self.cbxConvertCbr.isChecked()
 
         self.config[0].Issue_Identifier__series_match_identify_thresh = self.sbNameMatchIdentifyThresh.value()
         self.config[0].Issue_Identifier__series_match_search_thresh = self.sbNameMatchSearchThresh.value()

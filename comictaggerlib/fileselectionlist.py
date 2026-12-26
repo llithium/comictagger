@@ -34,6 +34,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets, uic
 from comicapi import utils
 from comicapi.comicarchive import ComicArchive, archivers, load_archive_plugins, load_tag_plugins
 from comicapi.genericmetadata import GenericMetadata
+from comictaggerlib.cbrconvert import can_save_tags
 from comictaggerlib.ctsettings import ct_ns
 from comictaggerlib.filerenamer import same_folder
 from comictaggerlib.graphics import graphics_path
@@ -738,7 +739,7 @@ class FileSelectionList(QtWidgets.QWidget):
         try:
             for results, label, tooltip in outcomes:
                 for result in results:
-                    row, _archive = self.get_current_list_row(str(result.original_path))
+                    row, _archive = self.get_current_list_row(str(result.current_path))
                     if row < 0:
                         continue
                     item = self.twList.item(row, FileSelectionList.matchColNum)
@@ -1121,7 +1122,11 @@ class FileSelectionList(QtWidgets.QWidget):
                     self._add_prepared_path_item(prepared)
                 load.added += 1
                 # A file that is only locked on disk is marked read-only, but the rar tool wouldn't help it.
-                if prepared.archive_type == "RAR" and not prepared.archive.archiver.is_writable():
+                if (
+                    prepared.archive_type == "RAR"
+                    and not self.config.General__convert_cbr_to_cbz
+                    and not prepared.archive.archiver.is_writable()
+                ):
                     rar_tool_missing = True
         finally:
             self.twList.setSortingEnabled(True)
@@ -1156,11 +1161,13 @@ class FileSelectionList(QtWidgets.QWidget):
         else:
             rar_help = LINUX_RAR_HELP
 
+        settings = "Preferences" if platform.system() == "Darwin" else "Settings"
         OptionalMessageDialog.msg_no_checkbox(
             self,
             "RAR Files are Read-Only",
             "ComicTagger can't find a working rar program, so it can read RAR/CBR archives but not save tags to them.\n\n"
-            "To tag these comics without rar, select them and use **File → Export as Zip Archive** to make CBZ copies.\n\n"
+            f"To tag these comics without rar, turn on **Convert CBR files to CBZ when saving tags** in {settings}. "
+            "Saving tags then makes a CBZ with the same pages and moves the CBR to the Trash.\n\n"
             f"{rar_help}",
         )
         self.rar_ro_shown = True
@@ -1270,7 +1277,7 @@ class FileSelectionList(QtWidgets.QWidget):
         md_item.setText(", ".join(prepared.tags))
         md_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignHCenter)
 
-        if not prepared.writable:
+        if not prepared.writable and not can_save_tags(ca, self.config):
             readonly_item.setData(QtCore.Qt.ItemDataRole.UserRole, True)
             readonly_item.setCheckState(QtCore.Qt.CheckState.Checked)
             readonly_item.setText(" ")
@@ -1297,6 +1304,17 @@ class FileSelectionList(QtWidgets.QWidget):
             readonly_item = self.twList.item(row, FileSelectionList.readonlyColNum)
             assert readonly_item
 
+            old_path = filename_item.data(PATH_ROLE)
+            if old_path and old_path != str(ca.path):
+                # A rename or a conversion to CBZ gave the archive another file.
+                self.loaded_paths.discard(pathlib.Path(old_path))
+                self._row_items.pop(pathlib.Path(old_path), None)
+                self._card_titles.pop(old_path, None)
+                self.thumbs.forget(pathlib.Path(old_path))
+                self.loaded_paths.add(ca.path)
+                self._row_items[ca.path] = filename_item
+                filename_item.setData(PATH_ROLE, str(ca.path))
+
             item_text = os.path.split(ca.path)[1]
             filename_item.setText(item_text)
             filename_item.setData(QtCore.Qt.ItemDataRole.ToolTipRole, item_text)
@@ -1321,7 +1339,7 @@ class FileSelectionList(QtWidgets.QWidget):
 
             md_item.setText(", ".join(x for x in ca.get_supported_tags() if ca.has_tags(x)))
 
-            if not ca.is_writable():
+            if not can_save_tags(ca, self.config):
                 readonly_item.setCheckState(QtCore.Qt.CheckState.Checked)
                 readonly_item.setData(QtCore.Qt.ItemDataRole.UserRole, True)
                 readonly_item.setText(" ")
@@ -1330,6 +1348,19 @@ class FileSelectionList(QtWidgets.QWidget):
                 readonly_item.setCheckState(QtCore.Qt.CheckState.Unchecked)
                 # This is a nbsp it sorts after a space ' '
                 readonly_item.setText("\xa0")
+
+    def update_archive(self, ca: ComicArchive) -> None:
+        """Refresh an archive's row, even if its file has a new name."""
+        self.update_row(self._find_archive_row(ca))
+
+    def update_rar_rows(self) -> None:
+        """Refresh the CBR rows after a setting changed whether tags can be saved to them."""
+        self.twList.setSortingEnabled(False)
+        for row in range(self.twList.rowCount()):
+            ca = self.get_archive_by_row(row)
+            if ca is not None and ca.archiver.name() == "RAR":
+                self.update_row(row)
+        self.twList.setSortingEnabled(True)
 
     def get_selected_archive_list(self) -> list[ComicArchive]:
         ca_list: list[ComicArchive] = []

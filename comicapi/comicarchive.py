@@ -223,19 +223,23 @@ class ComicArchive:
         old_parent = self.path.parent
         os.makedirs(new_path.parent, 0o777, True)
         shutil.move(self.path, new_path)
-        self.path = new_path
         # Some archivers cache an open reader tied to the old filename. Reopen
         # instead of only replacing ``path`` so a post-rename refresh reads the
         # archive at its new location.
-        self.archiver = type(self.archiver).open(new_path)
-        self._known_valid = False
-        self.reset_cache()
+        self.switch_file(type(self.archiver).open(new_path))
         if remove_empty_source_dir:
             try:
                 old_parent.rmdir()
             except OSError:
                 # Source folders with other archives or user files are kept.
                 pass
+
+    def switch_file(self, archiver: Archiver) -> None:
+        """Use another file for this comic from now on."""
+        self.archiver = archiver
+        self.path = archiver.path
+        self._known_valid = False
+        self.reset_cache()
 
     def is_writable(self, check_archive_status: bool = True) -> bool:
         if isinstance(self.archiver, UnknownArchiver):
@@ -255,13 +259,14 @@ class ComicArchive:
             return ""
         if isinstance(self.archiver, UnknownArchiver):
             return "This file isn't a supported comic archive."
-        if not self.archiver.is_writable():
-            if self.archiver.exe:
-                return f"ComicTagger needs the {self.archiver.exe} program to write to this file."
-            return f"ComicTagger can't write to {self.archiver.name()} files."
+        # Another program or format wouldn't help with a locked file, so that comes first.
         if not os.access(self.path, os.W_OK):
             return "This file is locked (read-only) on disk."
-        return "The folder this file is in is read-only."
+        if not os.access(self.path.parent, os.W_OK):
+            return "The folder this file is in is read-only."
+        if self.archiver.exe:
+            return f"ComicTagger needs the {self.archiver.exe} program to write to this file."
+        return f"ComicTagger can't write to {self.archiver.name()} files."
 
     def is_zip(self) -> bool:
         return self.archiver.name() == "ZIP"

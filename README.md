@@ -13,7 +13,7 @@ ComicTagger is a Python and PyQt app for writing metadata to digital comics on m
 - Fix what auto-tag missed in one **Review** view. It sorts files into needs review, no match, errors and tagged, shows your cover next to the match, and lets you search by hand without extra windows. **Rename all** in the Tagged group renames everything that's done.
 - Edit tags by hand, with the open files shown as cards or a table.
 - Read and write ComicRack metadata (`ComicInfo.xml`) in CBZ archives.
-- Read CBR archives, and [write tags to them](#writing-to-cbr-files) with the external `rar` tool.
+- Read CBR archives, and [write tags to them](#writing-to-cbr-files) with the external `rar` tool, or convert them to CBZ as you tag them.
 - Rename files to match their tags, including [Kapowarr's file names](#kapowarr-compatible-renaming).
 - Use the GUI or CLI for tagging, renaming, and archive operations.
 
@@ -57,7 +57,11 @@ Successful [CI runs](https://github.com/llithium/comictagger/actions/workflows/b
 
 ### Writing to CBR files
 
-Reading CBR files needs nothing extra on macOS, but only RARLab's own `rar` tool can write to them. Homebrew [disabled its `rar` package](https://formulae.brew.sh/cask/rar) on September 1, 2026, so install the tool yourself:
+Reading CBR files needs nothing extra on macOS, but only RARLab's own `rar` tool can write to them.
+
+The simplest way around that is to turn on **Convert CBR files to CBZ when saving tags** in **Preferences → General**. Saving tags or auto-tagging a CBR then makes a CBZ with the same files plus the tags, and moves the CBR to the Trash. If the CBZ can't be finished, the CBR stays as it was. On the command line, use `--convert-cbr-to-cbz`.
+
+To keep your files as CBR you need `rar`. Homebrew [disabled its `rar` package](https://formulae.brew.sh/cask/rar) on September 1, 2026, so install the tool yourself:
 
 1. Download RAR for macOS from [RARLab](https://www.rarlab.com/download.htm) and unpack it.
 2. RARLab doesn't have Apple check the tool, so macOS blocks a downloaded copy. If you trust it, unblock it and move it into place in Terminal:
@@ -70,7 +74,7 @@ Reading CBR files needs nothing extra on macOS, but only RARLab's own `rar` tool
 
 3. Restart ComicTagger.
 
-You can keep `rar` in another folder if you choose it in **Preferences → RAR Tools**. To tag these comics without `rar`, select them and use **File → Export as Zip Archive** to make CBZ copies. If only some CBR files are marked read-only, those files are locked on disk, and `rar` won't change that.
+You can keep `rar` in another folder if you choose it in **Preferences → RAR Tools**. If only some CBR files are marked read-only, those files are locked on disk, and neither `rar` nor converting will change that.
 
 ### From source
 
