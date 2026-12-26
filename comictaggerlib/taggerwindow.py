@@ -562,10 +562,11 @@ class TaggerWindow(QtWidgets.QMainWindow):
         tag_names = ", ".join(
             tags[tag].name() for tag in self.config[0].Runtime_Options__tags_write if tag in tags and tags[tag].enabled
         )
-        read_only = ca is not None and not ca.is_writable()
+        read_only_reason = ca.read_only_reason() if ca is not None else ""
+        read_only = bool(read_only_reason)
         self.editorHeader.show_comic(title, " · ".join(d for d in details if d), read_only, tag_names)
         if read_only:
-            hint = "This file is read-only, so tags can't be saved to it."
+            hint = f"{read_only_reason} Tags can't be saved to it."
         elif self.dirty_flag:
             hint = f"Saving writes {tag_names} tags." if tag_names else ""
         else:
@@ -1623,7 +1624,9 @@ class TaggerWindow(QtWidgets.QMainWindow):
                 self.select_file()
             return
         if not self.comic_archive.is_writable():
-            self._toast("Unable to write Tags", f"Archive is not writeable\n{self.comic_archive.path}", 5000)
+            self._toast(
+                "Unable to write Tags", f"{self.comic_archive.read_only_reason()}\n{self.comic_archive.path}", 5000
+            )
             return
 
         config = self.config[0]

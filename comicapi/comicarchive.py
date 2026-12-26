@@ -249,6 +249,20 @@ class ComicArchive:
 
         return True
 
+    def read_only_reason(self) -> str:
+        """Why is_writable() is False, as a sentence for the user. Empty if the archive is writable."""
+        if self.is_writable():
+            return ""
+        if isinstance(self.archiver, UnknownArchiver):
+            return "This file isn't a supported comic archive."
+        if not self.archiver.is_writable():
+            if self.archiver.exe:
+                return f"ComicTagger needs the {self.archiver.exe} program to write to this file."
+            return f"ComicTagger can't write to {self.archiver.name()} files."
+        if not os.access(self.path, os.W_OK):
+            return "This file is locked (read-only) on disk."
+        return "The folder this file is in is read-only."
+
     def is_zip(self) -> bool:
         return self.archiver.name() == "ZIP"
 

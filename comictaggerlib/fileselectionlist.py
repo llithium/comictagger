@@ -1106,7 +1106,7 @@ class FileSelectionList(QtWidgets.QWidget):
                 ):
                     return False
 
-        rar_added_ro = False
+        rar_tool_missing = False
         first_batch = load.added == 0
         self.twList.setSortingEnabled(False)
         try:
@@ -1120,12 +1120,13 @@ class FileSelectionList(QtWidgets.QWidget):
                 else:
                     self._add_prepared_path_item(prepared)
                 load.added += 1
-                if prepared.archive_type == "RAR" and not prepared.writable:
-                    rar_added_ro = True
+                # A file that is only locked on disk is marked read-only, but the rar tool wouldn't help it.
+                if prepared.archive_type == "RAR" and not prepared.archive.archiver.is_writable():
+                    rar_tool_missing = True
         finally:
             self.twList.setSortingEnabled(True)
 
-        if rar_added_ro:
+        if rar_tool_missing:
             self.rar_ro_message()
 
         if first_batch or not self._loads:
@@ -1158,8 +1159,8 @@ class FileSelectionList(QtWidgets.QWidget):
         OptionalMessageDialog.msg_no_checkbox(
             self,
             "RAR Files are Read-Only",
-            "It looks like you have opened a RAR/CBR archive,\n"
-            "however ComicTagger cannot write to them without the rar program and are marked read only!\n\n"
+            "ComicTagger can't find a working rar program, so it can read RAR/CBR archives but not save tags to them.\n\n"
+            "To tag these comics without rar, select them and use **File → Export as Zip Archive** to make CBZ copies.\n\n"
             f"{rar_help}",
         )
         self.rar_ro_shown = True

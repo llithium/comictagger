@@ -22,14 +22,20 @@ LINUX_RAR_HELP = textwrap.dedent("""
                 """)
 
 MAC_RAR_HELP = textwrap.dedent("""
-                To write to CBR/RAR archives,
-                you will need the rar tool.  The easiest way to get this is
-                to install [homebrew](https://brew.sh/).
+                To write to CBR/RAR archives, you will need the rar tool from RARLab.
+                Homebrew no longer installs it.
 
-                Once homebrew is installed, run:
+                1. Download RAR for macOS from [RARLab](https://www.rarlab.com/download.htm) and unpack it.
+                2. RARLab doesn't have Apple check the tool, so macOS blocks a downloaded copy.
+                If you trust it, unblock it and move it into place in Terminal:
+
                 ```bash
-                brew install rar
+                cd ~/Downloads/rar
+                xattr -c rar
+                mv rar /opt/homebrew/bin/
                 ```
+
+                You can keep it in another folder if you choose it in Preferences → RAR Tools.
 
                 A restart is needed for a new path to take effect.
                 """)
