@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import datetime
 import io
+import pathlib
 import shutil
 import unittest.mock
 from argparse import Namespace
@@ -14,7 +15,9 @@ import requests
 import settngs
 from PIL import Image
 
+import comicapi.archivers.rar
 import comicapi.comicarchive
+import comictaggerlib.cbrconvert
 import comictaggerlib.cli
 import comictaggerlib.ctsettings
 import comictalker
@@ -251,3 +254,27 @@ def workspace(plugin_config, qtbot, monkeypatch):
     window.show()
     window._post_show([])
     return window
+
+
+@pytest.fixture
+def trash(tmp_path, monkeypatch):
+    """Stands in for the user's Trash."""
+    folder = tmp_path / "trash"
+    folder.mkdir()
+
+    def move(path: pathlib.Path) -> bool:
+        shutil.move(path, folder / path.name)
+        return True
+
+    monkeypatch.setattr(comictaggerlib.cbrconvert, "move_to_trash", move)
+    return folder
+
+
+@pytest.fixture
+def library(tmp_path, monkeypatch):
+    """A folder with one CBR, on a computer without the rar program."""
+    monkeypatch.setattr(comicapi.archivers.rar.RarArchiver, "is_writable", lambda self: False)
+    folder = tmp_path / "library"
+    folder.mkdir()
+    shutil.copy(filenames.datadir / "fake_cbr.cbr", folder / "comic.cbr")
+    return folder
