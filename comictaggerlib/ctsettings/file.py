@@ -22,6 +22,12 @@ def general(parser: settngs.Manager) -> None:
         action=argparse.BooleanOptionalAction,
         help="Prompts the user to confirm saving tags when using the GUI.\ndefault: %(default)s",
     )
+    parser.add_setting(
+        "--convert-cbr-to-cbz",
+        default=False,
+        action=argparse.BooleanOptionalAction,
+        help="When saving tags to a CBR, save them in a new CBZ with the same pages and move the CBR to the Trash.\nDoesn't need the rar program. Moving to the Trash needs PyQt6; without it the CBR is kept.\ndefault: %(default)s",
+    )
 
 
 def internal(parser: settngs.Manager, default_tag: str) -> None:

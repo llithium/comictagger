@@ -6,7 +6,7 @@ from datetime import datetime
 from comicapi import merge, utils
 from comicapi.comicarchive import ComicArchive
 from comicapi.genericmetadata import GenericMetadata
-from comictaggerlib import ctversion
+from comictaggerlib import cbrconvert, ctversion
 from comictaggerlib.cbltransformer import CBLTransformer
 from comictaggerlib.ctsettings.settngs_namespace import SettngsNS
 from comictalker.talker_utils import cleanup_html
@@ -82,10 +82,25 @@ def parse_archive_filename(ca: ComicArchive, config: SettngsNS, *, split_words: 
     )
 
 
-def write_selected_tags(ca: ComicArchive, md: GenericMetadata, tag_ids: Iterable[str]) -> tuple[list[str], str | None]:
+def write_selected_tags(
+    ca: ComicArchive, md: GenericMetadata, tag_ids: Iterable[str], config: SettngsNS
+) -> tuple[list[str], str | None]:
+    """Write each kind of tag, stopping at the first that fails. ca.path changes if this converts a CBR to CBZ."""
+    tag_ids = list(tag_ids)
     written: list[str] = []
-    for tag_id in tag_ids:
-        if not ca.write_tags(md, tag_id):
-            return written, tag_id
-        written.append(tag_id)
-    return written, None
+
+    def write(archive: ComicArchive) -> bool:
+        for tag_id in tag_ids:
+            if not archive.write_tags(md, tag_id):
+                return False
+            written.append(tag_id)
+        return True
+
+    if tag_ids and cbrconvert.will_convert(ca, config):
+        if cbrconvert.save_as_cbz(ca, md, write):
+            return written, None
+        # The CBR is as it was, without any of the tags.
+        return [], tag_ids[len(written)]
+    if write(ca):
+        return written, None
+    return written, tag_ids[len(written)]

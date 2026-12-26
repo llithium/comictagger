@@ -74,12 +74,12 @@ def run(tmp_path):
     return results, archives
 
 
-def test_build_review_items_groups_every_outcome_in_run_order(run, tmp_path, monkeypatch):
+def test_build_review_items_groups_every_outcome_in_run_order(run, tmp_path, monkeypatch, config):
     results, archives = run
     read_only = make_archives(tmp_path, "readonly.cbz")[0]
     monkeypatch.setattr(read_only, "is_writable", lambda: False)
 
-    items = build_review_items(results, [*archives, read_only])
+    items = build_review_items(results, [*archives, read_only], config[0])
 
     assert [(i.name, i.outcome, i.reason) for i in items] == [
         ("saga.cbz", Outcome.needs_review, "2 possible matches"),
@@ -330,7 +330,7 @@ def test_write_failures_can_be_retried(tmp_path, config, qtbot, monkeypatch):
     panel.load_results(results, [archive], config[0], Mock(attribution=""))
     writes = []
     monkeypatch.setattr(
-        autotagreview, "write_selected_tags", lambda ca, md, ids: writes.append(md.series) or ([], None)
+        autotagreview, "write_selected_tags", lambda ca, md, ids, config: writes.append(md.series) or ([], None)
     )
 
     assert panel.btnAccept.text().startswith("Retry write")

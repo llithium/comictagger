@@ -32,6 +32,7 @@ from comicapi.archivers.archiver import ArchiveExportCollision
 from comicapi.comicarchive import ComicArchive, tags
 from comicapi.genericmetadata import GenericMetadata
 from comictaggerlib.cbltransformer import CBLTransformer
+from comictaggerlib.cbrconvert import can_save_tags, conversion_note
 from comictaggerlib.ctsettings import ct_ns
 from comictaggerlib.filerenamer import MissingRenameDirectory, RenamePlan
 from comictaggerlib.graphics import graphics_path
@@ -149,9 +150,12 @@ class CLI:
 
     def write_tags(self, ca: ComicArchive, md: GenericMetadata) -> tuple[list[str], str | None]:
         if not self.config.Runtime_Options__dryrun:
-            written, failed = write_selected_tags(ca, md, self.config.Runtime_Options__tags_write)
+            original_path = ca.path
+            written, failed = write_selected_tags(ca, md, self.config.Runtime_Options__tags_write, self.config)
             if failed is None:
                 self.output("Save complete.")
+                if note := conversion_note(original_path, ca.path):
+                    self.output(f"{original_path.name} was {note}: {ca.path.name}")
             else:
                 logger.error("The tag save seemed to fail for: %s!", tags[failed].name())
             return written, failed
@@ -209,6 +213,8 @@ class CLI:
             match_set.md = prepare_metadata(md, ct_md, self.config)
 
             match_set.tags_written, failed = self.write_tags(ca, match_set.md)
+            if ca.path != match_set.original_path:
+                match_set.renamed_path = ca.path
             if failed is not None:
                 match_set.status = Status.write_failure
                 return False
@@ -530,6 +536,8 @@ class CLI:
             return res
         assert res.md
         res.tags_written, failed = self.write_tags(ca, res.md)
+        if ca.path != res.original_path:
+            res.renamed_path = ca.path
         if failed is not None:
             res.status = Status.write_failure
         return res
@@ -665,7 +673,8 @@ class CLI:
             logger.error("Sorry, but %s is not a comic archive!", filename)
             return Result(command, Status.read_failure, ca.path)
 
-        if not ca.is_writable() and (command in (Action.delete, Action.copy, Action.save, Action.rename)):
+        writable = can_save_tags(ca, self.config) if command == Action.save else ca.is_writable()
+        if not writable and (command in (Action.delete, Action.copy, Action.save, Action.rename)):
             logger.error("This archive is not writable")
             return Result(command, Status.write_permission_failure, ca.path)
 

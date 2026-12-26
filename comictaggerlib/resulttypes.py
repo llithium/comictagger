@@ -102,6 +102,11 @@ class Result:
     tags_deleted: list[str] = dataclasses.field(default_factory=list)
     tags_written: list[str] = dataclasses.field(default_factory=list)
 
+    @property
+    def current_path(self) -> pathlib.Path:
+        """Where the archive is now: saving tags can turn a CBR into a CBZ."""
+        return self.renamed_path or self.original_path
+
     def __str__(self) -> str:
         if not self.online_results:
             matches = None

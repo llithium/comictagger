@@ -126,6 +126,7 @@ class SettngsNS(settngs.TypedNS):
     General__check_for_new_version: bool
     General__blur: bool
     General__prompt_on_save: bool
+    General__convert_cbr_to_cbz: bool
 
     Dialog_Flags__show_disclaimer: bool
     Dialog_Flags__dont_notify_about_this_version: str
@@ -272,6 +273,7 @@ class General(typing.TypedDict):
     check_for_new_version: bool
     blur: bool
     prompt_on_save: bool
+    convert_cbr_to_cbz: bool
 
 
 class Dialog_Flags(typing.TypedDict):

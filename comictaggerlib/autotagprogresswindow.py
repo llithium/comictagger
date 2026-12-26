@@ -22,6 +22,7 @@ import pathlib
 from PyQt6 import QtCore, QtWidgets, uic
 
 from comicapi.comicarchive import ComicArchive, tags
+from comictaggerlib.cbrconvert import can_save_tags, conversion_note
 from comictaggerlib.coverimagewidget import CoverImageWidget
 from comictaggerlib.ctsettings.settngs_namespace import SettngsNS
 from comictaggerlib.issueidentifier import IssueIdentifierCancelled
@@ -79,7 +80,7 @@ class AutoTagThread(QtCore.QThread):  # TODO: re-check thread semantics. Specifi
                 if ca.path in self.skip_paths:
                     self.log_output("Skipped: saved by hand during this run\n")
                     continue
-                if ca.is_writable():
+                if can_save_tags(ca, self.config):
                     result = self.identify_and_tag_single_archive(ca, prog_idx)
                     match_results.record(result)
                     self.autoTagResult.emit(result)
@@ -136,10 +137,15 @@ class AutoTagThread(QtCore.QThread):  # TODO: re-check thread semantics. Specifi
 
         if result.status == Status.success:
             assert result.md is not None
-            result.tags_written, failed = write_selected_tags(ca, result.md, self.config.Runtime_Options__tags_write)
+            result.tags_written, failed = write_selected_tags(
+                ca, result.md, self.config.Runtime_Options__tags_write, self.config
+            )
             ca.reset_cache()
             if failed is None:
                 self.autoTagLogMsg.emit("Save complete!\n")
+                if note := conversion_note(result.original_path, ca.path):
+                    result.renamed_path = ca.path
+                    self.autoTagLogMsg.emit(f"{result.original_path.name} was {note}\n")
             else:
                 result.status = Status.write_failure
                 self.autoTagLogMsg.emit(f"{tags[failed].name()} save failed! Aborting any additional tag saves.\n")
