@@ -277,6 +277,54 @@ def test_moved_archive_is_marked_until_it_returns(tmp_path, config, qtbot) -> No
     assert name_item.toolTip() == "renamed.cbz"
 
 
+@pytest.mark.parametrize("confirm", [True, False])
+def test_remove_moved_keeps_other_files_and_the_moved_ones_on_disk(tmp_path, config, qtbot, confirm) -> None:
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    prompts = []
+
+    def verify(title: str, _description: str) -> bool:
+        prompts.append(title)
+        return confirm
+
+    file_list = FileSelectionList(None, config[0], verify)
+    qtbot.addWidget(file_list)
+    archives = {}
+    for name in ("a", "b", "c", "d"):
+        shutil.copy(cbz_path, source_dir / f"{name}.cbz")
+        _row, archives[name] = file_list.add_path_item(str(source_dir / f"{name}.cbz"))
+    assert file_list.btnRemoveMoved.isHidden()
+    assert not file_list.removeMovedAction.isEnabled()
+
+    library = tmp_path / "library"
+    for name in ("a", "c"):
+        archives[name].rename(library / f"{name}.cbz")
+    archives["d"].rename(source_dir / "renamed.cbz")
+    file_list.update_selected_rows(also=archives.values())
+    qtbot.waitUntil(lambda: not file_list.btnRemoveMoved.isHidden())
+    assert file_list.btnRemoveMoved.text() == "Remove moved · 2"
+    assert file_list.removeMovedAction.isEnabled()
+
+    # The open file is one of the moved ones, so unsaved edits get a say first.
+    file_list.twList.selectRow(file_list._find_archive_row(archives["a"]))
+    prompts.clear()
+    selected = []
+    file_list.selectionChanged.connect(selected.append)
+    file_list.btnRemoveMoved.click()
+
+    assert prompts == ["Remove Archive"]
+    assert (library / "a.cbz").exists() and (library / "c.cbz").exists()
+    if not confirm:
+        assert file_list.twList.rowCount() == 4
+        return
+    left = {file_list.get_archive_by_row(row) for row in range(file_list.twList.rowCount())}
+    assert left == {archives["b"], archives["d"]}
+    assert file_list.loaded_paths == {source_dir / "b.cbz", source_dir / "renamed.cbz"}
+    assert selected == [file_list.get_current_archive()]
+    qtbot.waitUntil(lambda: file_list.btnRemoveMoved.isHidden())
+    assert not file_list.removeMovedAction.isEnabled()
+
+
 def test_selecting_moved_archive_removes_it_without_reentrant_selection(tmp_path, config, qtbot) -> None:
     class TrackingFileSelectionList(FileSelectionList):
         def __init__(self, *args, **kwargs):

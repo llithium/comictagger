@@ -369,6 +369,8 @@ class FileSelectionList(QtWidgets.QWidget):
 
         select_all_action = QtGui.QAction("Select All", self)
         remove_action = QtGui.QAction("Remove Selected Items", self)
+        self.removeMovedAction = QtGui.QAction("Remove Moved Items", self)
+        self.removeMovedAction.setEnabled(False)
         reveal_action = QtGui.QAction(self.reveal_action_text(), self)
         self.separator = QtGui.QAction("", self)
         self.separator.setSeparator(True)
@@ -378,10 +380,12 @@ class FileSelectionList(QtWidgets.QWidget):
 
         select_all_action.triggered.connect(self.select_all)
         remove_action.triggered.connect(self.remove_selection)
+        self.removeMovedAction.triggered.connect(self.remove_moved)
         reveal_action.triggered.connect(self.reveal_current_archive)
 
         self.addAction(select_all_action)
         self.addAction(remove_action)
+        self.addAction(self.removeMovedAction)
         self.addAction(reveal_action)
         self.addAction(self.separator)
 
@@ -489,6 +493,13 @@ class FileSelectionList(QtWidgets.QWidget):
         toggle.addWidget(self.btnTable)
         tools.addLayout(toggle)
 
+        # Only there once a rename has moved files out of the folder they were opened from.
+        self.btnRemoveMoved = QtWidgets.QToolButton()
+        self.btnRemoveMoved.setObjectName("removeMoved")
+        self.btnRemoveMoved.setToolTip("Take moved files out of this list. The files stay where they were moved to.")
+        self.btnRemoveMoved.clicked.connect(self.remove_moved)
+        self.btnRemoveMoved.hide()
+
         outer = self.layout()
         assert outer is not None
         outer.removeWidget(self.twList)
@@ -496,6 +507,7 @@ class FileSelectionList(QtWidgets.QWidget):
         column.setSpacing(8)
         column.addLayout(top)
         column.addLayout(tools)
+        column.addWidget(self.btnRemoveMoved, 0, QtCore.Qt.AlignmentFlag.AlignLeft)
         column.addWidget(self._make_load_bar())
         column.addWidget(self.twList, 1)
         cast(QtWidgets.QBoxLayout, outer).addLayout(column)
@@ -518,6 +530,12 @@ class FileSelectionList(QtWidgets.QWidget):
         self._title_timer.timeout.connect(self._rows_changed)
         self.twList.model().rowsInserted.connect(self._title_timer.start)
         self.twList.model().rowsRemoved.connect(self._title_timer.start)
+        # A rename refreshes its rows one at a time, so count the moved ones once at the end.
+        self._moved_timer = QtCore.QTimer(self)
+        self._moved_timer.setSingleShot(True)
+        self._moved_timer.setInterval(0)
+        self._moved_timer.timeout.connect(self._moved_changed)
+        self.twList.model().rowsRemoved.connect(self._moved_timer.start)
 
     def _make_load_bar(self) -> QtWidgets.QWidget:
         """A slim "Reading 12 of 340" line with a Stop button, shown while files are being read."""
@@ -596,8 +614,7 @@ class FileSelectionList(QtWidgets.QWidget):
         readonly = self.twList.item(row, self.readonlyColNum)
         if readonly is not None and readonly.data(QtCore.Qt.ItemDataRole.UserRole):
             chips.append(("Read-only", "bad"))
-        folder = self.twList.item(row, self.folderColNum)
-        if folder is not None and folder.data(MOVED_FROM_ROLE):
+        if self.row_moved(row):
             chips.append(("Moved", "acc"))
         match = self.twList.item(row, self.matchColNum)
         match_text = match.text() if match is not None else ""
@@ -620,6 +637,24 @@ class FileSelectionList(QtWidgets.QWidget):
             text = f"{item.text() if item is not None else ''} {title}".casefold()
             hidden = bool(needle) and needle not in text
             self.twList.setRowHidden(row, hidden)
+
+    def row_moved(self, row: int) -> bool:
+        """Whether a rename moved the row's file out of the folder it was opened from."""
+        folder = self.twList.item(row, self.folderColNum)
+        return folder is not None and bool(folder.data(MOVED_FROM_ROLE))
+
+    def get_moved_archive_list(self) -> list[ComicArchive]:
+        return [
+            ca
+            for row in range(self.twList.rowCount())
+            if self.row_moved(row) and (ca := self.get_archive_by_row(row)) is not None
+        ]
+
+    def _moved_changed(self) -> None:
+        count = len(self.get_moved_archive_list())
+        self.btnRemoveMoved.setText(f"Remove moved · {count}")
+        self.btnRemoveMoved.setVisible(count > 0)
+        self.removeMovedAction.setEnabled(count > 0)
 
     def _rows_changed(self) -> None:
         paths = [path for row in range(self.twList.rowCount()) if (path := self.row_path(row)) is not None]
@@ -894,7 +929,13 @@ class FileSelectionList(QtWidgets.QWidget):
             step()
 
     def remove_selection(self) -> None:
-        archives = self.get_selected_archive_list()
+        self._remove_archives(self.get_selected_archive_list())
+
+    def remove_moved(self) -> None:
+        """Take the files a rename moved to another folder out of the list, leaving them on disk."""
+        self._remove_archives(self.get_moved_archive_list())
+
+    def _remove_archives(self, archives: list[ComicArchive]) -> None:
         if not archives:
             return
 
@@ -1332,6 +1373,7 @@ class FileSelectionList(QtWidgets.QWidget):
                 qtutils.mark_moved(folder_item, moved_text)
                 # The card view only has the file name's tooltip.
                 filename_item.setToolTip(f"{filename_item.text()}\n{moved_text}")
+            self._moved_timer.start()
 
             item_text = ca.archiver.name()
             type_item.setText(item_text)

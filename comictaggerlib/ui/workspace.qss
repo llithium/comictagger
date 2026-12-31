@@ -129,6 +129,9 @@ QToolButton#fileSort { background: transparent; color: @ink; border: 1px solid t
 QToolButton#fileSort:hover { background: @wash; }
 QToolButton#fileSort:focus { border-color: palette(highlight); }
 QToolButton#fileSort::menu-indicator { image: none; }
+QToolButton#removeMoved { background: @accSoft; color: @accent; border: 1px solid transparent; border-radius: 6px; padding: 4px 9px; font-size: @smallText; font-weight: bold; }
+QToolButton#removeMoved:hover { border-color: @accent; }
+QToolButton#removeMoved:focus { border-color: palette(highlight); }
 QToolButton#viewToggle { background: @surface; color: @muted; border: 1px solid @edge; padding: 4px 9px; font-size: @smallText; font-weight: bold; }
 QToolButton#viewToggle:checked { background: @wash; color: @ink; }
 QToolButton#viewToggle:focus { border-color: palette(highlight); }
